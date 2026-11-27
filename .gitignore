@@ -7,6 +7,8 @@
 *.pem
 *.swp
 data/
+# Vendored crates are kept whole, and songbird has a source module named data.
+!vendor/**/data/
 dist/
 logs/
 node_modules/
