@@ -30,6 +30,8 @@ check() {
 }
 
 check serenity 0.12.5 "pins rustls 0.22 and rustls-webpki 0.102 through tokio-tungstenite 0.21"
+# songbird is also patched in vendor/songbird: on a release, check whether it
+# fixes the quick-rejoin bug described in vendor/README.md.
 check songbird 0.6.1 "pins davey 0.1, and through it libcrux and crypto-bigint 0.5, and ringbuf 0.4"
 
 exit "$stale"

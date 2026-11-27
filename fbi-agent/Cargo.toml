@@ -32,6 +32,8 @@ tokio = { version = "1.0", features = [
 	"tracing",
 	"signal",
 ] }
+# Built from vendor/songbird, which fixes a user's audio being dropped after a
+# quick rejoin; see vendor/README.md.
 songbird = { version = "0.6", default-features = false, features = [
 	"driver",
 	"gateway",

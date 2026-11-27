@@ -97,6 +97,16 @@ run_hook
   || fail "a Markdown file was passed to a formatter"
 git commit -q --no-verify -m notes
 
+# Vendored crates keep their upstream formatting.
+mkdir -p vendor/dep/src
+printf '[package]\nname = "dep"\nedition = "2021"\n' >vendor/dep/Cargo.toml
+printf 'UNFORMATTED\n' >vendor/dep/src/lib.rs
+git add vendor
+run_hook
+[[ "$(git show :vendor/dep/src/lib.rs)" == "UNFORMATTED" ]] \
+  || fail "a vendored Rust file was passed to a formatter"
+git commit -q --no-verify -m vendored
+
 # Staged content that does not parse aborts the commit.
 printf 'SYNTAX_ERROR\n' >crate/src/lib.rs
 git add crate/src/lib.rs

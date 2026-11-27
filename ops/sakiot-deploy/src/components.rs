@@ -64,6 +64,10 @@ pub fn components_for_paths<S: AsRef<str>>(paths: &[S]) -> Vec<Component> {
             // kebab-case rename commit classifies its delete-side paths
             // instead of falling back to all_components().
             select(&[Component::Bot]);
+        } else if path.starts_with("vendor/songbird/") {
+            // The patched voice library (vendor/README.md), which only the
+            // bot links.
+            select(&[Component::Bot]);
         } else if path.starts_with("web-server/") || path.starts_with("web_server/") {
             select(&[Component::Web]);
         } else if path.starts_with("sakiot-stage/") || path.starts_with("sakiot_stage/") {
@@ -165,6 +169,11 @@ mod tests {
         assert_components(&["fbi-agent/src/main.rs"], &[Bot]);
         assert_components(&["web-server/src/main.rs"], &[Web]);
         assert_components(&["sakiot-stage/src/App.tsx"], &[Frontend]);
+    }
+
+    #[test]
+    fn vendored_songbird_redeploys_only_the_bot() {
+        assert_components(&["vendor/songbird/src/driver/tasks/ws.rs"], &[Bot]);
     }
 
     #[test]

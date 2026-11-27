@@ -27,6 +27,11 @@ rust_edition() {
 
 formattable() {
 	case "$1" in
+		# Patched upstream crates keep upstream's formatting, so the patch
+		# stays a readable diff against the release it came from.
+		vendor/*)
+			return 1
+			;;
 		*.rs | \
 			sakiot-stage/*.js | sakiot-stage/*.jsx | sakiot-stage/*.mjs | sakiot-stage/*.cjs | \
 			sakiot-stage/*.ts | sakiot-stage/*.tsx | sakiot-stage/*.mts | sakiot-stage/*.cts | \

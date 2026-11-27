@@ -1,0 +1,47 @@
+# Patched upstream crates
+
+Crates here replace their crates.io release through `[patch.crates-io]` in the
+root `Cargo.toml`. Each one is that release's published source, unchanged apart
+from the patch described below, so the diff against upstream stays readable.
+For that reason they are excluded from the workspace: the workspace lints,
+clippy, rustfmt and the pre-commit formatter skip them.
+
+## songbird 0.6.0
+
+The published crate, plus its `LICENSE.md` (ISC), which the crate omits, taken
+from upstream commit `3f77b5fa` (`.cargo_vcs_info.json`).
+
+**Bug.** When a user left the bot's voice channel and came back, then spoke
+again within 5 seconds, songbird silently dropped all of that user's audio for
+the rest of the call. It cleans up a departure on a 5-second tick, retiring the
+SSRC the user held *at that moment*, which for a quick rejoin is their new
+one. With DAVE (Discord's end-to-end encryption), an encrypted frame from an
+SSRC with no user is dropped, and Discord sends no second Speaking event for
+that SSRC. The recorder kept writing a fragment of silence. This happened in
+production on 2026-11-27, in recording session 932.
+
+**Patch.** `SsrcTracker` (`src/driver/tasks/message/udp_rx.rs`) records each
+departure together with the SSRC the user held when they left, and retires
+only that SSRC. A Speaking event on that same SSRC cancels the pending
+departure. All the bookkeeping now lives in `SsrcTracker`'s methods, called
+from `src/driver/tasks/ws.rs` and `src/driver/tasks/udp_rx/mod.rs`. The tests
+sit beside it. The published crate ships no test media, so run them from a
+copy outside the workspace:
+
+```sh
+cp -a vendor/songbird /tmp/songbird && cd /tmp/songbird
+cargo test --lib --features receive -- driver::tasks::message
+```
+
+To see the whole patch, diff this directory against the registry copy:
+
+```sh
+diff -ru ~/.cargo/registry/src/*/songbird-0.6.0 vendor/songbird
+```
+
+**Dropping it.** Upstream's `current` and `next` branches still had the bug on
+2026-11-27, and 0.6.1 is no different. Once a release fixes it, delete this
+directory and the `[patch.crates-io]` entry, and upgrade.
+`scripts/check-upstream-pins.sh` flags each songbird release. Before then,
+moving to a newer songbird means vendoring that release again and reapplying
+the patch.

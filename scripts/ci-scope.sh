@@ -39,6 +39,10 @@ while IFS= read -r path; do
     sakiot-process/*|sakiot-storage/*|sakiot-db/migrations/*|scripts/sqlx-*)
       rust=true
       ;;
+    # The patched voice library (vendor/README.md), which only the bot links.
+    vendor/songbird/*)
+      rust=true
+      ;;
     sakiot-proto/*)
       rust=true
       api_contract=true

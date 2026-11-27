@@ -36,6 +36,11 @@ assert_scope \
   "fbi-agent/src/main.rs"
 
 assert_scope \
+  "vendored songbird" \
+  true false false false false \
+  "vendor/songbird/src/driver/tasks/ws.rs"
+
+assert_scope \
   "web API contract" \
   true false true false false \
   "web-server/src/audio/sessions.rs"

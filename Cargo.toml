@@ -13,7 +13,13 @@ members = [
     "sakiot-storage",
     "web-server",
 ]
+# Patched third-party crates (vendor/README.md). Not members: the workspace
+# lints, clippy and rustfmt apply to our code, not to upstream's.
+exclude = ["vendor"]
 resolver = "3"
+
+[patch.crates-io]
+songbird = { path = "vendor/songbird" }
 
 # Single source of truth for the product version. Bumping this in a PR and
 # merging to main is what cuts a release: CI tags v<version> after the staging
