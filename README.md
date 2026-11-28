@@ -87,6 +87,13 @@ pre-push hook runs `cargo fmt --check`, workspace Clippy with warnings denied,
 Biome, the generated API types check, and the frontend tests. CI runs all of
 that plus the Rust and end-to-end tests, selecting suites by what changed.
 
+Every test must pass or fail the same way on every run, on any machine and
+under any load. A test that fails once and passes on retry is a failing test,
+and CI fails the run on it. Never rerun CI to get past one, and never hide it
+with retries, longer timeouts or sleeps. Find what it races and order the
+check after the event that guarantees it. Where time matters, control it with
+a fake clock. `sakiot-stage/AGENTS.md` lists the end-to-end patterns.
+
 Database tests create a disposable database per test from
 `SAKIOT_TEST_DATABASE_URL`, and fail with `PoolTimedOut` when PostgreSQL is not
 running (`cargo dev db up`):
