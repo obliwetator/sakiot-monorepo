@@ -1,4 +1,4 @@
-import { test as base, expect, type Route } from "@playwright/test";
+import { test as base, expect, type Page, type Route } from "@playwright/test";
 
 interface ConsoleAudit {
 	/** Allow only a deliberately exercised browser diagnostic in this test. */
@@ -144,6 +144,39 @@ export async function fulfillSharedRoutes(
 				: JSON.stringify(initial),
 	});
 	return true;
+}
+
+/**
+ * Resolves once the mocked API has answered `method` on `path`, so whatever
+ * its handler recorded for that request is in place. Start it before the
+ * action that sends the request. The page is no sign of it: an optimistic
+ * update shows the change before the request reaches the mock.
+ */
+export function apiAnswered(page: Page, method: string, path: string) {
+	return page.waitForResponse(
+		(response) =>
+			response.request().method() === method &&
+			new URL(response.url()).pathname === path,
+	);
+}
+
+/**
+ * Waits for `ready` while the page's clock is paused (`page.clock.pauseAt`).
+ * The store and React render on animation frames, which the paused clock
+ * holds too, so each check first advances it 8 ms. At most 41 checks run, so
+ * the clock moves by under 350 ms in all, however slow the machine: a timer
+ * due later than that, such as a poll, cannot fire while this waits.
+ */
+export async function untilPaused(page: Page, ready: () => Promise<boolean>) {
+	await expect
+		.poll(
+			async () => {
+				await page.clock.runFor(8);
+				return ready();
+			},
+			{ intervals: [250], timeout: 10_000 },
+		)
+		.toBe(true);
 }
 
 /**

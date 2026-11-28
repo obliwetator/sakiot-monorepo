@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expectAccessibleMediaRoute } from "./axe";
 import {
+	apiAnswered,
 	expect,
 	fulfillSharedRoutes,
 	heldReads,
@@ -502,6 +503,10 @@ test("a manager shares the server's cap out in allowances", async ({
 		panel.getByText("A whole number from 0 to 100000, or blank."),
 	).toBeVisible();
 	await vip.fill("5");
+	// Allowances show optimistically, before the request reaches the mock, so
+	// each save waits for its answer.
+	const allowancesApi = `/api/admin/guilds/${GUILD_ID}/keep-allowances`;
+	const vipSaved = apiAnswered(page, "PUT", allowancesApi);
 	await panel
 		.getByRole("listitem")
 		.filter({ has: page.getByRole("spinbutton", { name: "@VIP" }) })
@@ -510,10 +515,13 @@ test("a manager shares the server's cap out in allowances", async ({
 	await expect(
 		panel.getByRole("button", { name: "Remove the allowance for @VIP" }),
 	).toBeVisible();
+	await vipSaved;
+	const removed = apiAnswered(page, "PUT", allowancesApi);
 	await panel
 		.getByRole("button", { name: "Remove the allowance for @everyone" })
 		.click();
 	await expect(everyone).toHaveValue("");
+	await removed;
 	expect(saved).toEqual([
 		{ subject: { kind: "everyone" }, allowance: 3 },
 		{ subject: { kind: "role", id: VIP }, allowance: 5 },
@@ -640,8 +648,16 @@ test("an operator sets how many recordings a server may keep", async ({
 	).toBeVisible();
 	await expect(guild.getByRole("button", { name: "Save" })).toBeDisabled();
 	await days.fill("");
+	// The new retention shows optimistically, before the request reaches the
+	// mock.
+	const cleared = apiAnswered(
+		page,
+		"PUT",
+		`/api/operator/guilds/${GUILD_ID}/limits`,
+	);
 	await guild.getByRole("button", { name: "Save" }).click();
 	await expect(guild.getByText(/after 365 days and deletes/)).toBeVisible();
+	await cleared;
 	expect(limits.at(-1)).toEqual({ kept_recordings: 25, retention_days: null });
 
 	// Operators reach the page from their account menu.

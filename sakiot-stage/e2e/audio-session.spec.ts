@@ -1041,16 +1041,23 @@ test("channel mix playback starts once and never re-seeks from canplay", async (
 	});
 	expect(canplayWrites).toBe(0);
 
-	// Steady playback stays released; the loop produced hundreds of writes per
-	// second, so a small bound still separates it from legitimate corrections.
-	const writesBefore = await page.evaluate(
-		() => window.__channelMixProbe.writes,
-	);
-	await page.waitForTimeout(1_500);
-	const writesAfter = await page.evaluate(
-		() => window.__channelMixProbe.writes,
-	);
-	expect(writesAfter - writesBefore).toBeLessThanOrEqual(10);
+	// Steady playback stays released. The engine corrects the one source's
+	// drift at most once per half second of audio time, plus a restart, so
+	// the bound comes from the time that actually passed: a loaded machine
+	// that stretches the wait cannot fail correct code. The old loop wrote
+	// hundreds of times a second.
+	const steady = await page.evaluate(async () => {
+		const probe = window.__channelMixProbe;
+		const writes = probe.writes;
+		const started = performance.now();
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		const elapsedSeconds = (performance.now() - started) / 1_000;
+		return {
+			writes: probe.writes - writes,
+			allowed: Math.floor(elapsedSeconds / 0.5) + 2,
+		};
+	});
+	expect(steady.writes).toBeLessThanOrEqual(steady.allowed);
 	await expect.poll(isPlaying).toBe(true);
 });
 

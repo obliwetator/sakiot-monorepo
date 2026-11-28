@@ -4,12 +4,13 @@ import {
 	GUILD_ID,
 	mockClipEditorApi,
 } from "./clip-editor-fixture";
-import { expect, test } from "./fixtures";
+import { expect, test, untilPaused } from "./fixtures";
 
 const SOCKET_URL = "ws://127.0.0.1:4174/api/realtime";
 
 test("a jobs event refreshes a building waveform without waiting for the poll", async ({
 	page,
+	isMobile,
 }) => {
 	await mockClipEditorApi(page);
 	let requests = 0;
@@ -37,6 +38,10 @@ test("a jobs event refreshes a building waveform without waiting for the poll", 
 	);
 	// The server side: ready, then every scope is subscribed.
 	let socket: WebSocketRoute | undefined;
+	let markSubscribed = () => {};
+	const subscribed = new Promise<void>((resolve) => {
+		markSubscribed = resolve;
+	});
 	await page.routeWebSocket(SOCKET_URL, (ws) => {
 		socket = ws;
 		const now = Date.now();
@@ -62,19 +67,31 @@ test("a jobs event refreshes a building waveform without waiting for the poll", 
 						guild_id: message.guild_id,
 					}),
 				);
+				markSubscribed();
 			}
 		});
 	});
 
-	await page.goto(`/dashboard/${GUILD_ID}/clips/working-source`);
+	// The app boots on timers, so the clip list loads in real time. The page's
+	// clock pauses once realtime is live and before the clip asks for its
+	// waveform. From then on it moves only frame by frame (untilPaused), far
+	// too little for a poll to come due, so the only requests are the first
+	// load and the refetch the event asks for. How often a live page still
+	// polls is jobPollingInterval's unit test.
+	await page.clock.install();
+	await page.goto(`/dashboard/${GUILD_ID}/clips`);
+	if (isMobile)
+		await page
+			.getByRole("button", { name: "Browse clips", exact: true })
+			.click();
+	const workingSource = page.getByRole("button", { name: /Working source/ });
+	await expect(workingSource).toBeVisible();
+	await subscribed;
+	await page.clock.pauseAt(Date.now() + 1_000);
+	await workingSource.click();
 	const building = page.getByText("Building clip waveform (30%)");
-	await expect(building).toBeVisible();
-	// A poll scheduled before realtime went live may still run once; after
-	// that, the job is only checked every few seconds.
-	await page.waitForTimeout(1_500);
-	const settled = requests;
-	await page.waitForTimeout(2_000);
-	expect(requests).toBe(settled);
+	await untilPaused(page, () => building.isVisible());
+	expect(requests).toBe(1);
 
 	// The job finishes: its event refetches the waveform at once.
 	finished = true;
@@ -87,6 +104,7 @@ test("a jobs event refreshes a building waveform without waiting for the poll", 
 			ids: ["job-1"],
 		}),
 	);
-	await expect.poll(() => requests, { timeout: 1_000 }).toBe(settled + 1);
-	await expect(page.getByText(/Building clip waveform/)).toHaveCount(0);
+	const anyBuilding = page.getByText(/Building clip waveform/);
+	await untilPaused(page, async () => (await anyBuilding.count()) === 0);
+	expect(requests).toBe(2);
 });

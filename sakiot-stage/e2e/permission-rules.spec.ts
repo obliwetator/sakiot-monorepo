@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expectAccessibleMediaRoute } from "./axe";
 import {
+	apiAnswered,
 	expect,
 	fulfillSharedRoutes,
 	heldReads,
@@ -317,13 +318,20 @@ test("what the editor lacks stays locked, and refusals and stale rules are expla
 		everyone.getByRole("button", { name: "Save rule" }),
 	).toBeEnabled();
 
-	// A rule whose role is gone can only go.
+	// A rule whose role is gone can only go. The list drops it optimistically,
+	// before the request reaches the mock.
+	const deleted = apiAnswered(
+		page,
+		"PUT",
+		`/api/admin/guilds/${GUILD_ID}/permission-rules`,
+	);
 	await page
 		.getByRole("button", {
 			name: "Delete the rule for Deleted role 999, server-wide",
 		})
 		.click();
 	await expect(page.getByText("These rules reach nobody")).toHaveCount(0);
+	await deleted;
 	expect(saved).toEqual([
 		{
 			channel_id: null,
