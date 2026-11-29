@@ -9,8 +9,17 @@ import {
 	refreshForMediaRetry,
 	SESSION_EXPIRED_MESSAGE,
 } from "../../app/authedFetch";
-import { attachHlsAudio, prefersNativeHls } from "../../shared/attachHls";
-import { commonLiveSeekPosition, shouldSeekSource } from "./channelMixState";
+import {
+	attachHlsAudio,
+	liveMediaReachSeconds,
+	prefersNativeHls,
+} from "../../shared/attachHls";
+import {
+	commonLiveSeekPosition,
+	liveSourceCatchingUp,
+	liveSourceEdgeMs,
+	shouldSeekSource,
+} from "./channelMixState";
 import { PlaybackStore } from "./playbackStore";
 
 const CHANNEL_MIX_SAMPLE_RATE = 48_000;
@@ -52,6 +61,11 @@ export interface ChannelMixSnapshot {
 	readonly playing: boolean;
 	readonly followingLive: boolean;
 	readonly sourceErrors: Readonly<Record<string, string>>;
+	/**
+	 * A live source sits out the mix until the playlist the server is still
+	 * building reaches the playhead.
+	 */
+	readonly waitingForPlaylist: boolean;
 }
 
 function gainForParticipant(
@@ -110,6 +124,7 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 			playing: false,
 			followingLive: false,
 			sourceErrors: {},
+			waitingForPlaylist: false,
 		});
 		this.tracks = options.tracks;
 		this.settings = options.settings;
@@ -194,7 +209,11 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 	readonly pause = (): void => {
 		const position = Math.min(this.durationMs, this.readPosition());
 		this.command += 1;
-		this.publish({ playing: false, positionMs: position });
+		this.publish({
+			playing: false,
+			positionMs: position,
+			waitingForPlaylist: false,
+		});
 		this.transport = null;
 		this.pauseLiveSources();
 	};
@@ -211,16 +230,12 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 				candidate.end_ms > latest.end_ms ? candidate : latest,
 			);
 			const source = this.sourceFor(segment, track.user_id);
-			let edge = segment.end_ms;
-			if (segment.live && source.audio && source.audio.seekable.length > 0) {
-				try {
-					const sourceEdgeMs =
-						source.audio.seekable.end(source.audio.seekable.length - 1) * 1_000;
-					edge = segment.start_ms + sourceEdgeMs - segment.source_offset_ms;
-				} catch {
-					// The HLS seekable window can disappear during a playlist refresh.
-				}
-			}
+			const edge = segment.live
+				? liveSourceEdgeMs(
+						segment,
+						source.audio ? liveMediaReachSeconds(source.audio) : null,
+					)
+				: segment.end_ms;
 			if (Number.isFinite(edge)) edges.push(edge);
 		}
 		const target = commonLiveSeekPosition(edges);
@@ -243,7 +258,9 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 		this.context = null;
 		this.masterGain = null;
 		this.transport = null;
-		if (this.snapshot.playing) this.publish({ playing: false });
+		if (this.snapshot.playing || this.snapshot.waitingForPlaylist) {
+			this.publish({ playing: false, waitingForPlaylist: false });
+		}
 	}
 
 	private async start(): Promise<void> {
@@ -276,6 +293,7 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 			followingLive: false,
 			playing: false,
 			positionMs: this.durationMs,
+			waitingForPlaylist: false,
 		});
 		this.transport = null;
 		this.pauseLiveSources();
@@ -578,6 +596,7 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 			if (selected) activeSegmentIds.add(selected.id);
 		}
 		const active = new Set<string>();
+		let waitingForPlaylist = false;
 		for (const track of this.tracks) {
 			for (const segment of track.segments) {
 				const source = this.sourceFor(segment, track.user_id);
@@ -592,8 +611,22 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 				source.shouldPlay = activeNow;
 				if (!activeNow || !source.audio) continue;
 				active.add(segment.id);
+				const desiredSeconds = this.liveDesiredSeconds(source, position);
+				const reachSeconds = segment.live
+					? liveMediaReachSeconds(source.audio)
+					: null;
+				if (reachSeconds !== null && desiredSeconds > reachSeconds) {
+					// Its playlist does not reach the playhead. The element would
+					// clamp a seek to where the playlist ends and play that, out of
+					// step with the mix, so the source sits out until it gets here;
+					// the drift correction below then lines it up.
+					source.audio.pause();
+					if (liveSourceCatchingUp(segment, reachSeconds)) {
+						waitingForPlaylist = true;
+					}
+					continue;
+				}
 				if (source.audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-					const desiredSeconds = this.liveDesiredSeconds(source, position);
 					if (
 						Math.abs(source.audio.currentTime - desiredSeconds) * 1_000 >
 							DRIFT_LIMIT_MS &&
@@ -614,5 +647,6 @@ export class ChannelMixEngine extends PlaybackStore<ChannelMixSnapshot> {
 			if (!source.audio || active.has(source.segment.id)) continue;
 			source.audio.pause();
 		}
+		this.publish({ waitingForPlaylist });
 	}
 }

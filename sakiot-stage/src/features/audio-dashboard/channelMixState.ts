@@ -1,7 +1,9 @@
 import type {
 	ChannelMixParticipantSettings,
 	ChannelMixResponse,
+	ChannelMixSourceSegment,
 } from "../../app/apiSlice";
+import { LIVE_CATCH_UP_SLACK_SECONDS } from "./logicalSessionPlaybackState";
 
 const CHANNEL_MIX_STATUSES = [
 	"unavailable",
@@ -64,6 +66,50 @@ export function commonLiveSeekPosition(
 	const finiteEdges = edgesMs.filter((edge) => Number.isFinite(edge));
 	if (finiteEdges.length === 0) return null;
 	return Math.max(0, Math.min(...finiteEdges) - behindEdgeMs);
+}
+
+type LiveSourceExtent = Pick<
+	ChannelMixSourceSegment,
+	"start_ms" | "end_ms" | "source_offset_ms"
+>;
+
+/** Where `reachSeconds` of a source's media falls on the mix timeline. */
+function reachOnMixMs(segment: LiveSourceExtent, reachSeconds: number): number {
+	return segment.start_ms + reachSeconds * 1_000 - segment.source_offset_ms;
+}
+
+/**
+ * Whether a live source's playlist is still far behind the end the server
+ * reported for it: the server builds a live playlist from the start of the
+ * recording when a listener first asks, much faster than real time.
+ */
+export function liveSourceCatchingUp(
+	segment: LiveSourceExtent,
+	reachSeconds: number,
+): boolean {
+	return (
+		reachOnMixMs(segment, reachSeconds) <
+		segment.end_ms - LIVE_CATCH_UP_SLACK_SECONDS * 1_000
+	);
+}
+
+/**
+ * Where a live source's audio ends now, on the mix timeline. A playlist not
+ * loaded yet, or one the server is still building, says nothing about that:
+ * the edge is then `LIVE_CATCH_UP_SLACK_SECONDS` before the end the server
+ * reported, which a caught-up playlist always reaches.
+ */
+export function liveSourceEdgeMs(
+	segment: LiveSourceExtent,
+	reachSeconds: number | null,
+): number {
+	const behindReported = Math.max(
+		segment.start_ms,
+		segment.end_ms - LIVE_CATCH_UP_SLACK_SECONDS * 1_000,
+	);
+	return reachSeconds === null
+		? behindReported
+		: Math.max(behindReported, reachOnMixMs(segment, reachSeconds));
 }
 
 /**

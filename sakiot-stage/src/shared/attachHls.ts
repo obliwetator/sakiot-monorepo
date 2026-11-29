@@ -7,6 +7,19 @@ import type Hls from "hls.js";
  */
 export const LIVE_EDGE_MARGIN_SECONDS = 2;
 
+/**
+ * How far a live HLS element's media reaches, in media seconds: the end of
+ * its playlist, which hls.js reports as the element's duration and Safari as
+ * the end of its seekable range. `null` until the element knows. The server
+ * may still be building that playlist, so its end can trail the recording
+ * far behind.
+ */
+export function liveMediaReachSeconds(audio: HTMLMediaElement): number | null {
+	if (Number.isFinite(audio.duration)) return audio.duration;
+	const { seekable } = audio;
+	return seekable.length > 0 ? seekable.end(seekable.length - 1) : null;
+}
+
 /** Result of an `attachHlsAudio` attempt. */
 export type HlsAttachResult =
 	| { kind: "native"; hls: null }

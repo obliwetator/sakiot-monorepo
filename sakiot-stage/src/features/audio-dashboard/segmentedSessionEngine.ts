@@ -4,7 +4,11 @@ import {
 	refreshForMediaRetry,
 	SESSION_EXPIRED_MESSAGE,
 } from "../../app/authedFetch";
-import { attachHlsAudio, prefersNativeHls } from "../../shared/attachHls";
+import {
+	attachHlsAudio,
+	liveMediaReachSeconds,
+	prefersNativeHls,
+} from "../../shared/attachHls";
 import {
 	clampPlaybackPosition,
 	isSameMediaSegment,
@@ -226,7 +230,7 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 		segment: PlaybackSegment,
 		wantedSeconds: number,
 	): number | null {
-		const reachSeconds = mediaReach(audio);
+		const reachSeconds = liveMediaReachSeconds(audio);
 		if (reachSeconds === null) return wantedSeconds;
 		return liveStartSeconds(wantedSeconds, {
 			reachSeconds,
@@ -249,7 +253,7 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 		playlistEndSeconds: number | null,
 		playFrom: (seconds: number) => void,
 	): void {
-		const reach = () => mediaReach(audio) ?? playlistEndSeconds;
+		const reach = () => liveMediaReachSeconds(audio) ?? playlistEndSeconds;
 		const firstReach = reach();
 		if (firstReach === null) {
 			playFrom(wantedSeconds);
@@ -563,15 +567,4 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 function playableSeconds(audio: HTMLAudioElement, seconds: number): number {
 	if (!Number.isFinite(audio.duration)) return seconds;
 	return Math.min(seconds, Math.max(0, audio.duration - 0.01));
-}
-
-/**
- * How far a live fragment's media reaches, in fragment seconds: the end of
- * its playlist, which hls.js reports as the element's duration and Safari as
- * the end of its seekable range. `null` until the element knows.
- */
-function mediaReach(audio: HTMLAudioElement): number | null {
-	if (Number.isFinite(audio.duration)) return audio.duration;
-	const { seekable } = audio;
-	return seekable.length > 0 ? seekable.end(seekable.length - 1) : null;
 }

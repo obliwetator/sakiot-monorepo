@@ -4,6 +4,8 @@ import {
 	channelMixPollInterval,
 	clampChannelMixGain,
 	commonLiveSeekPosition,
+	liveSourceCatchingUp,
+	liveSourceEdgeMs,
 	parseChannelMixStatus,
 	shouldSeekSource,
 } from "./channelMixState";
@@ -75,5 +77,33 @@ describe("channel mix source seeking", () => {
 	test("non-finite positions never trigger a seek while playing", () => {
 		expect(shouldSeekSource(Number.NaN, 10, false)).toBe(false);
 		expect(shouldSeekSource(10, Number.NaN, false)).toBe(false);
+	});
+});
+
+describe("live channel mix sources", () => {
+	// A source two minutes into its recording when the mix starts, recorded
+	// up to "now" at 4 h on the mix timeline.
+	const source = {
+		start_ms: 60_000,
+		end_ms: 14_400_000,
+		source_offset_ms: 120_000,
+	};
+	const reachAt = (mixMs: number) =>
+		(mixMs - source.start_ms + source.source_offset_ms) / 1_000;
+
+	test("a playlist far behind the reported end is catching up", () => {
+		expect(liveSourceCatchingUp(source, reachAt(1_000_000))).toBe(true);
+		expect(liveSourceCatchingUp(source, reachAt(14_395_000))).toBe(false);
+	});
+
+	test("the live edge is where a caught-up playlist ends", () => {
+		expect(liveSourceEdgeMs(source, reachAt(14_396_000))).toBe(14_396_000);
+	});
+
+	test("without a caught-up playlist the edge stays behind the reported end", () => {
+		expect(liveSourceEdgeMs(source, reachAt(1_000_000))).toBe(14_390_000);
+		expect(liveSourceEdgeMs(source, null)).toBe(14_390_000);
+		// Never before the source starts.
+		expect(liveSourceEdgeMs({ ...source, end_ms: 65_000 }, null)).toBe(60_000);
 	});
 });

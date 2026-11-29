@@ -616,9 +616,13 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 				});
 				return;
 			}
+			// The live fragment, when served, is the mix's one source.
+			const mixMs = options.liveFragment
+				? LIVE_FRAGMENT_SECONDS * 1_000
+				: 30_000;
 			await fulfillJson({
 				can_generate: true,
-				duration_ms: 30_000,
+				duration_ms: mixMs,
 				generation_settings: null,
 				media_url: null,
 				participants: [
@@ -641,13 +645,13 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 						segments: [
 							{
 								audio_file_id: "1",
-								end_ms: 30_000,
-								hls_playlist_url: `/api/audio/sessions/${SESSION_ID}/live/1/playlist.m3u8`,
+								end_ms: mixMs,
+								hls_playlist_url: `/api${LIVE_PLAYLIST_PATH}`,
 								id: "1:0",
-								live: Boolean(options.channelMixLive),
+								live: Boolean(options.channelMixLive || options.liveFragment),
 								media_url: `/api/audio/sessions/${SESSION_ID}/segments/1`,
 								recording_session_id: SESSION_ID,
-								source_duration_ms: 30_000,
+								source_duration_ms: mixMs,
 								source_offset_ms: 0,
 								start_ms: 0,
 								waveform_url: `/api${CHANNEL_MIX_WAVEFORM_PATH}`,
@@ -1274,13 +1278,8 @@ test("the playhead glides over audio instead of stepping on timeupdate", async (
 	).toBeVisible();
 });
 
-test("a seek deep into a live recording waits for its playlist to get there", async ({
-	page,
-}) => {
-	// The server rebuilds a live playlist from the start of the recording,
-	// much faster than real time; until it catches up the playlist ends far
-	// behind what has been recorded. Playback used to start at that end.
-	let listedSeconds = 10;
+/** Collects the page's audio elements and where each was first played. */
+async function probeLivePlayback(page: Page) {
 	await page.addInitScript(() => {
 		const probe: Window["__livePlaybackProbe"] = {
 			audios: [],
@@ -1306,6 +1305,25 @@ test("a seek deep into a live recording waits for its playlist to get there", as
 			return play.call(this);
 		};
 	});
+}
+
+/** Where the playing audio element is, or `null` while none plays. */
+function livePlayingAt(page: Page) {
+	return page.evaluate(
+		() =>
+			window.__livePlaybackProbe.audios.find((element) => !element.paused)
+				?.currentTime ?? null,
+	);
+}
+
+test("a seek deep into a live recording waits for its playlist to get there", async ({
+	page,
+}) => {
+	// The server rebuilds a live playlist from the start of the recording,
+	// much faster than real time; until it catches up the playlist ends far
+	// behind what has been recorded. Playback used to start at that end.
+	let listedSeconds = 10;
+	await probeLivePlayback(page);
 	await mockAudioApi(page, {
 		liveFragment: { listedSeconds: () => listedSeconds },
 	});
@@ -1314,12 +1332,7 @@ test("a seek deep into a live recording waits for its playlist to get there", as
 		name: "Normal",
 		exact: true,
 	});
-	const playingAt = () =>
-		page.evaluate(
-			() =>
-				window.__livePlaybackProbe.audios.find((element) => !element.paused)
-					?.currentTime ?? null,
-		);
+	const playingAt = () => livePlayingAt(page);
 
 	await normalPanel.getByRole("button", { name: "Play", exact: true }).click();
 	await expect.poll(playingAt).toBeGreaterThan(0);
@@ -1342,6 +1355,42 @@ test("a seek deep into a live recording waits for its playlist to get there", as
 	expect(
 		await page.evaluate(() => window.__livePlaybackProbe.firstPlayedFrom),
 	).toEqual([0, 100]);
+});
+
+test("a live channel mix source sits out until its playlist reaches the playhead", async ({
+	page,
+}) => {
+	// The mix's clock runs on regardless; a source whose playlist the server is
+	// still building used to play from that playlist's end, out of step.
+	let listedSeconds = 10;
+	await probeLivePlayback(page);
+	await mockAudioApi(page, {
+		channelMixReady: true,
+		liveFragment: { listedSeconds: () => listedSeconds },
+	});
+	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
+	await page.getByRole("tab", { name: "Channel mix", exact: true }).click();
+	const mixPanel = page.getByRole("tabpanel", {
+		name: "Channel mix",
+		exact: true,
+	});
+	const goTo = mixPanel.getByRole("textbox", {
+		name: "Seek to exact recording time",
+	});
+	await goTo.fill("01:40");
+	await goTo.press("Enter");
+	await mixPanel.getByRole("button", { name: "Play", exact: true }).click();
+	const waiting = mixPanel.getByRole("status");
+	await expect(waiting).toHaveText("Loading live audio up to here…");
+	expect(await livePlayingAt(page)).toBeNull();
+
+	listedSeconds = LIVE_FRAGMENT_SECONDS;
+	await expect(waiting).toHaveCount(0);
+	await expect.poll(() => livePlayingAt(page)).toBeGreaterThan(100);
+	const [firstPlayedFrom] = await page.evaluate(
+		() => window.__livePlaybackProbe.firstPlayedFrom,
+	);
+	expect(firstPlayedFrom).toBeGreaterThanOrEqual(100);
 });
 
 test("a live session keeps loading new audio while realtime is connected", async ({
