@@ -118,7 +118,11 @@ same paths from the same crate rather than reading them from the database.
   cached apart, keyed by the recordings it leaves out. Removed sessions never
   contribute.
 - **Live** — a recording still in progress, muxed to HLS while it grows
-  (`audio/live.rs`).
+  (`audio/live.rs`). The first request, and the first after a minute without
+  listeners, muxes it again from its start, hundreds of times faster than
+  real time, so for a while the playlist ends far behind the recording. The
+  player waits for it to reach a seek past that end; once the playlist has
+  caught up, its end is the live edge.
 
 Waveforms are drawn from peaks files (`sakiot-peaks`), so the client draws a
 waveform without downloading the audio and the server serves one without

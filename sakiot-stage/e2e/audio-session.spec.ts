@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expectAccessibleMediaRoute } from "./axe";
 import {
@@ -278,6 +279,53 @@ interface MockAudioOptions {
 	channelMixLive?: boolean;
 	/** Serve the session as still recording. */
 	stillRecording?: boolean;
+	/**
+	 * Serve the session as recording one live fragment through HLS, whose
+	 * playlist lists the first `listedSeconds()` of `e2e/live-hls`, as the
+	 * server's playlist does while it rebuilds it from the start of the
+	 * recording.
+	 */
+	liveFragment?: { listedSeconds: () => number };
+}
+
+/**
+ * How long the live fragment in `e2e/live-hls` is: two minutes of silent
+ * Opus, remuxed the way `audio/live.rs` does but into one byte-ranged file:
+ *
+ *     ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 120 -c:a libopus \
+ *       -b:a 6k -page_duration 500000 src.ogg
+ *     ffmpeg -i src.ogg -c:a copy -f hls -hls_time 2 -hls_list_size 0 \
+ *       -hls_flags independent_segments+single_file -hls_playlist_type vod \
+ *       -hls_segment_type fmp4 -hls_segment_filename media.m4s playlist.m3u8
+ */
+const LIVE_FRAGMENT_SECONDS = 120;
+const LIVE_PLAYLIST_PATH = `/audio/sessions/${SESSION_ID}/live/1/playlist.m3u8`;
+const LIVE_MEDIA_PATH = `/audio/sessions/${SESSION_ID}/live/1/media.m4s`;
+/** ffmpeg's playlist for the whole fragment: one byte range per 2 s segment. */
+const LIVE_VOD_PLAYLIST = readFileSync(
+	new URL("./live-hls/playlist.m3u8", import.meta.url),
+	"utf8",
+);
+const LIVE_MEDIA = readFileSync(
+	new URL("./live-hls/media.m4s", import.meta.url),
+);
+
+/** The live playlist while it lists only the first `seconds` of the fragment. */
+function livePlaylist(seconds: number): string {
+	const [header = "", ...entries] = LIVE_VOD_PLAYLIST.replace(
+		"#EXT-X-ENDLIST\n",
+		"",
+	)
+		.replace("#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-PLAYLIST-TYPE:EVENT")
+		.split(/(?=#EXTINF:)/);
+	let listed = 0;
+	let body = header;
+	for (const entry of entries) {
+		listed += Number(/^#EXTINF:([\d.]+)/.exec(entry)?.[1] ?? 0);
+		if (listed > seconds) break;
+		body += entry;
+	}
+	return body;
 }
 
 /** A valid audiowaveform payload with no points, so the preview renders quietly. */
@@ -306,6 +354,11 @@ declare global {
 		__channelMixProbe: {
 			writes: number;
 			audios: HTMLAudioElement[];
+		};
+		__livePlaybackProbe: {
+			audios: HTMLAudioElement[];
+			/** Where each element was when it was first played. */
+			firstPlayedFrom: (number | null)[];
 		};
 	}
 }
@@ -411,6 +464,65 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 		}
 		if (path === `/current/${GUILD_ID}/live-stems`) {
 			await fulfillJson([]);
+			return;
+		}
+		if (
+			options.liveFragment &&
+			path === `/audio/sessions/${SESSION_ID}/manifest`
+		) {
+			await fulfillJson({
+				channel_journey: ["voice-123"],
+				current_channel_id: "voice-123",
+				duration_ms: LIVE_FRAGMENT_SECONDS * 1_000,
+				ended_at_ms: null,
+				events: [],
+				guild_id: GUILD_ID,
+				recording_session_id: SESSION_ID,
+				segments: [
+					{
+						audio_file_id: "1",
+						channel_id: "voice-123",
+						end_ms: LIVE_FRAGMENT_SECONDS * 1_000,
+						file_name: "live-1.ogg",
+						hls_playlist_url: `/api${LIVE_PLAYLIST_PATH}`,
+						kind: "active_hls",
+						media_url: `/api/audio/sessions/${SESSION_ID}/segments/1`,
+						segment_index: 0,
+						start_ms: 0,
+					},
+				],
+				started_at_ms: 1_786_460_400_000,
+				starting_channel_id: "voice-123",
+				state: "active",
+				user_id: "user-123",
+			});
+			return;
+		}
+		if (options.liveFragment && path === LIVE_PLAYLIST_PATH) {
+			await route.fulfill({
+				status: 200,
+				headers: {
+					...corsHeaders,
+					"Cache-Control": "no-cache",
+					"Content-Type": "application/vnd.apple.mpegurl",
+				},
+				body: livePlaylist(options.liveFragment.listedSeconds()),
+			});
+			return;
+		}
+		if (options.liveFragment && path === LIVE_MEDIA_PATH) {
+			const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers().range ?? "");
+			const start = Number(range?.[1] ?? 0);
+			const end = Number(range?.[2] ?? LIVE_MEDIA.length - 1);
+			await route.fulfill({
+				status: range ? 206 : 200,
+				headers: {
+					...corsHeaders,
+					"Content-Range": `bytes ${start}-${end}/${LIVE_MEDIA.length}`,
+					"Content-Type": "video/mp4",
+				},
+				body: LIVE_MEDIA.subarray(start, end + 1),
+			});
 			return;
 		}
 		if (path === `/audio/sessions/${SESSION_ID}/manifest`) {
@@ -1160,6 +1272,76 @@ test("the playhead glides over audio instead of stepping on timeupdate", async (
 	await expect(
 		normalPanel.getByRole("button", { name: "Pause", exact: true }),
 	).toBeVisible();
+});
+
+test("a seek deep into a live recording waits for its playlist to get there", async ({
+	page,
+}) => {
+	// The server rebuilds a live playlist from the start of the recording,
+	// much faster than real time; until it catches up the playlist ends far
+	// behind what has been recorded. Playback used to start at that end.
+	let listedSeconds = 10;
+	await page.addInitScript(() => {
+		const probe: Window["__livePlaybackProbe"] = {
+			audios: [],
+			firstPlayedFrom: [],
+		};
+		window.__livePlaybackProbe = probe;
+		window.Audio = new Proxy(window.Audio, {
+			construct(target, args) {
+				const element = Reflect.construct(target, args) as HTMLAudioElement;
+				probe.audios.push(element);
+				probe.firstPlayedFrom.push(null);
+				return element;
+			},
+		});
+		// hls.js plays an element again itself once its media is attached,
+		// so only an element's first play shows where the engine started it.
+		const play = HTMLMediaElement.prototype.play;
+		HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+			const index = probe.audios.indexOf(this as HTMLAudioElement);
+			if (probe.firstPlayedFrom[index] === null) {
+				probe.firstPlayedFrom[index] = this.currentTime;
+			}
+			return play.call(this);
+		};
+	});
+	await mockAudioApi(page, {
+		liveFragment: { listedSeconds: () => listedSeconds },
+	});
+	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
+	const normalPanel = page.getByRole("tabpanel", {
+		name: "Normal",
+		exact: true,
+	});
+	const playingAt = () =>
+		page.evaluate(
+			() =>
+				window.__livePlaybackProbe.audios.find((element) => !element.paused)
+					?.currentTime ?? null,
+		);
+
+	await normalPanel.getByRole("button", { name: "Play", exact: true }).click();
+	await expect.poll(playingAt).toBeGreaterThan(0);
+
+	const goTo = normalPanel.getByRole("textbox", {
+		name: "Seek to exact recording time",
+	});
+	await goTo.fill("01:40");
+	await goTo.press("Enter");
+	const waiting = normalPanel.getByRole("status");
+	await expect(waiting).toHaveText("Loading live audio up to here…");
+	await expect(normalPanel.getByText(/^Recording 01:40 \//)).toBeVisible();
+
+	// The playlist reaches the seek on its next refresh.
+	listedSeconds = LIVE_FRAGMENT_SECONDS;
+	await expect(waiting).toHaveCount(0);
+	await expect.poll(playingAt).toBeGreaterThan(100);
+	// Played from the start, then from where the seek asked: never from the
+	// end of the playlist the seek first found.
+	expect(
+		await page.evaluate(() => window.__livePlaybackProbe.firstPlayedFrom),
+	).toEqual([0, 100]);
 });
 
 test("a live session keeps loading new audio while realtime is connected", async ({

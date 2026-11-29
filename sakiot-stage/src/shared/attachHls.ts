@@ -34,15 +34,16 @@ export function prefersNativeHls(audio: HTMLAudioElement): boolean {
  *   can serve the playlist (result `kind: "direct"`).
  * - `onFatal` — invoked for fatal hls.js errors and for the
  *   unsupported/failed-import cases when no fallback URL is given.
- * - `onManifestParsed` — the hls.js start signal, given the start position
- *   used when `startPositionSeconds` is set; the native path relies on
+ * - `onManifestParsed` — the hls.js start signal, given how far the playlist
+ *   reaches (`null` before it lists a segment); the native path relies on
  *   the caller's own `loadedmetadata`/`canplay` listeners.
  * - `unlimitedMaxLatency` — disables hls.js's max-live-latency enforcement
  *   for callers that manage drift themselves (segmented session and the
  *   live AudioInterface); channel mix keeps hls.js defaults.
- * - `startPositionSeconds` — where hls.js starts loading and playing, kept
- *   `LIVE_EDGE_MARGIN_SECONDS` behind the end of a live playlist. Live
- *   playlists otherwise start at the live edge.
+ * - `startPositionSeconds` — where hls.js starts loading, kept
+ *   `LIVE_EDGE_MARGIN_SECONDS` behind the end of a live playlist, since
+ *   hls.js cannot load past it. Live playlists otherwise start at the live
+ *   edge.
  * - `isActive` — re-checked after the dynamic import resolves so a cancelled
  *   caller never receives a leaked `Hls` instance.
  *
@@ -54,7 +55,7 @@ export async function attachHlsAudio(options: {
 	fallbackUrl?: string;
 	isActive?: () => boolean;
 	onFatal?: (message: string) => void;
-	onManifestParsed?: (startSeconds?: number) => void;
+	onManifestParsed?: (playlistEndSeconds: number | null) => void;
 	unlimitedMaxLatency?: boolean;
 	startPositionSeconds?: number;
 }): Promise<HlsAttachResult> {
@@ -100,18 +101,18 @@ export async function attachHlsAudio(options: {
 	});
 	const requestedStart = options.startPositionSeconds;
 	hls.on(HlsClass.Events.MANIFEST_PARSED, (_event, data) => {
-		let start = requestedStart;
-		if (start !== undefined) {
-			const details = data.levels[0]?.details;
-			if (details?.live) {
-				start = Math.min(
-					start,
-					Math.max(0, details.edge - LIVE_EDGE_MARGIN_SECONDS),
-				);
-			}
-			hls.startLoad(start);
+		const details = data.levels[0]?.details;
+		if (requestedStart !== undefined) {
+			hls.startLoad(
+				details?.live
+					? Math.min(
+							requestedStart,
+							Math.max(0, details.edge - LIVE_EDGE_MARGIN_SECONDS),
+						)
+					: requestedStart,
+			);
 		}
-		options.onManifestParsed?.(start);
+		options.onManifestParsed?.(details?.fragments.length ? details.edge : null);
 	});
 	hls.on(HlsClass.Events.ERROR, (_event, data) => {
 		if (data.fatal) {
