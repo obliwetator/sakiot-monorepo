@@ -1316,6 +1316,55 @@ function livePlayingAt(page: Page) {
 	);
 }
 
+test("playback shortcuts work after a click anywhere, and a control reached by Tab keeps its keys", async ({
+	page,
+}) => {
+	await mockAudioApi(page, { silenceFreeReady: true, mediaSeconds: 30 });
+	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
+	const normalPanel = page.getByRole("tabpanel", {
+		name: "Normal",
+		exact: true,
+	});
+	const position = normalPanel.getByText(/^Recording \d/);
+	const play = normalPanel.getByRole("button", { name: "Play", exact: true });
+	const pause = normalPanel.getByRole("button", { name: "Pause", exact: true });
+	await expect(position).toHaveText(/^Recording 00:00 /);
+
+	// A clicked tab used to keep Space, and the arrows moved between tabs.
+	const normalTab = page.getByRole("tab", { name: "Normal", exact: true });
+	await normalTab.click();
+	await page.keyboard.press("ArrowRight");
+	await expect(position).toHaveText(/^Recording 00:05 /);
+	await expect(normalTab).toHaveAttribute("aria-selected", "true");
+	await page.keyboard.press("Space");
+	await expect(pause).toBeVisible();
+	await page.keyboard.press("Space");
+	await expect(play).toBeVisible();
+
+	// Space on a clicked button toggles playback once; the button is not
+	// pressed as well when Space is released.
+	await play.click();
+	await expect(pause).toBeVisible();
+	await page.keyboard.press("Space");
+	await expect(play).toBeVisible();
+	const paused = await position.textContent();
+	// Keys arrive in order: once this seek shows, the Space release above
+	// has been handled too.
+	await page.keyboard.press("ArrowRight");
+	await expect(position).not.toHaveText(paused ?? "");
+	await expect(play).toBeVisible();
+
+	// Reached by Tab, the volume slider keeps its arrows.
+	const volume = normalPanel.getByRole("slider", { name: "Playback volume" });
+	const seeked = await position.textContent();
+	const loud = await volume.inputValue();
+	await page.keyboard.press("Tab");
+	await expect(volume).toBeFocused();
+	await page.keyboard.press("ArrowLeft");
+	await expect(volume).not.toHaveValue(loud);
+	await expect(position).toHaveText(seeked ?? "");
+});
+
 test("a seek deep into a live recording waits for its playlist to get there", async ({
 	page,
 }) => {

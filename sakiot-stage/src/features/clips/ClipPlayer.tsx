@@ -26,10 +26,7 @@ import {
 } from "../../shared/ui";
 import { formatDuration } from "../../utils/formatTime";
 import { PlaybackControls } from "../audio-dashboard/PlaybackControls";
-import {
-	playbackShortcutTargetAcceptsText,
-	playbackShortcutTargetOwnsArrows,
-} from "../audio-dashboard/playbackShortcuts";
+import { listenForPlaybackShortcuts } from "../audio-dashboard/playbackShortcuts";
 import { ClipErasureNotice, EraseClipControl } from "./ClipErasure";
 import { ClipWaveform } from "./ClipWaveform";
 import { isComposedClip } from "./composedClip";
@@ -284,20 +281,17 @@ export function ClipPlayer(props: {
 	}, [seek]);
 
 	useEffect(() => {
-		const handleShortcut = (event: KeyboardEvent) => {
-			if (playbackShortcutTargetAcceptsText(event.target)) return;
+		const handleShortcut = (event: KeyboardEvent): boolean => {
 			if (event.ctrlKey || event.metaKey || event.altKey) {
-				if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+				if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+					return false;
+				}
 			}
 			if (event.key === " " || event.code === "Space") {
-				if (event.repeat) return;
-				event.preventDefault();
-				togglePlay();
-				return;
+				if (!event.repeat) togglePlay();
+				return true;
 			}
-			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-			if (playbackShortcutTargetOwnsArrows(event.target)) return;
-			event.preventDefault();
+			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return false;
 			const distance =
 				event.ctrlKey || event.metaKey
 					? CTRL_ARROW_SEEK_SECONDS
@@ -305,9 +299,9 @@ export function ClipPlayer(props: {
 			const direction = event.key === "ArrowRight" ? 1 : -1;
 			setSeekPreview(null);
 			seek(positionRef.current + direction * distance);
+			return true;
 		};
-		window.addEventListener("keydown", handleShortcut);
-		return () => window.removeEventListener("keydown", handleShortcut);
+		return listenForPlaybackShortcuts(handleShortcut);
 	}, [seek, togglePlay]);
 
 	const download = async () => {

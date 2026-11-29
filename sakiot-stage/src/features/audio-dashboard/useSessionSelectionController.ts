@@ -22,9 +22,8 @@ import {
 	selectionAroundStamp,
 } from "./logicalSessionSelection";
 import {
+	listenForPlaybackShortcuts,
 	type PlaybackShortcutTarget,
-	playbackShortcutTargetAcceptsText,
-	playbackShortcutTargetOwnsArrows,
 } from "./playbackShortcuts";
 import type { SegmentedSessionPlayback } from "./useSegmentedSessionPlayback";
 import type { SilenceFreePlayback } from "./useSilenceFreePlayback";
@@ -390,42 +389,29 @@ export function useSessionSelectionController(
 	};
 
 	useEffect(() => {
-		const handleShortcut = (event: KeyboardEvent) => {
-			if (
-				isResetClipSelectionShortcut(event) &&
-				!playbackShortcutTargetAcceptsText(event.target)
-			) {
-				event.preventDefault();
+		const handleShortcut = (event: KeyboardEvent): boolean => {
+			if (isResetClipSelectionShortcut(event)) {
 				resetSelection();
-				return;
+				return true;
 			}
-			if (playbackShortcutTargetAcceptsText(event.target)) return;
 			if (event.key === " " || event.code === "Space") {
-				if (event.repeat) return;
-				event.preventDefault();
-				toggleActivePlay();
-				return;
+				if (!event.repeat) toggleActivePlay();
+				return true;
 			}
 			if (event.key === "i" || event.key === "I") {
-				event.preventDefault();
 				setSelectionEdgeFromPlayhead("start");
-				return;
+				return true;
 			}
 			if (event.key === "o" || event.key === "O") {
-				event.preventDefault();
 				setSelectionEdgeFromPlayhead("end");
-				return;
+				return true;
 			}
 			if (event.key === "e" || event.key === "E") {
-				if (event.repeat) return;
-				event.preventDefault();
-				setNearestEdgeFromPlayhead();
-				return;
+				if (!event.repeat) setNearestEdgeFromPlayhead();
+				return true;
 			}
-			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-			if (playbackShortcutTargetOwnsArrows(event.target)) return;
-			if (event.altKey) return;
-			event.preventDefault();
+			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return false;
+			if (event.altKey) return false;
 			const remembered = lastPlaybackRef.current;
 			const stampMode =
 				!remembered && playbackTab === "normal" && options.deepLink?.fromStamp;
@@ -449,9 +435,9 @@ export function useSessionSelectionController(
 						(event.key === "ArrowRight" ? distance : -distance),
 				);
 			}
+			return true;
 		};
-		window.addEventListener("keydown", handleShortcut);
-		return () => window.removeEventListener("keydown", handleShortcut);
+		return listenForPlaybackShortcuts(handleShortcut);
 	}, [
 		activePosition,
 		options.deepLink?.fromStamp,

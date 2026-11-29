@@ -1,9 +1,6 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useState } from "react";
-import {
-	playbackShortcutTargetAcceptsText,
-	playbackShortcutTargetOwnsArrows,
-} from "../playbackShortcuts";
+import { listenForPlaybackShortcuts } from "../playbackShortcuts";
 import type { AudioHandle } from "./audioHandle";
 
 const ArrowKeySkip = 5;
@@ -122,10 +119,8 @@ export function useRangeSliderState(args: {
 	}, [audio, advancePlayhead]);
 
 	useEffect(() => {
-		const handleArrowKeys = (event: KeyboardEvent) => {
-			if (playbackShortcutTargetOwnsArrows(event.target)) return;
+		const handleArrowKeys = (event: KeyboardEvent): boolean => {
 			if (event.key === "ArrowRight") {
-				event.preventDefault();
 				const skip =
 					event.ctrlKey || event.metaKey ? CtrlArrowKeySkip : ArrowKeySkip;
 				const next = Math.max(
@@ -134,19 +129,19 @@ export function useRangeSliderState(args: {
 				);
 				audio.seek(next);
 				setStartEnd([next, end]);
-			} else if (event.key === "ArrowLeft") {
-				event.preventDefault();
+				return true;
+			}
+			if (event.key === "ArrowLeft") {
 				const skip =
 					event.ctrlKey || event.metaKey ? CtrlArrowKeySkip : ArrowKeySkip;
 				const next = Math.max(startEnd[0] - skip, 0);
 				audio.seek(next);
 				setStartEnd([next, end]);
-			} else {
-				return;
+				return true;
 			}
+			return false;
 		};
-		window.addEventListener("keydown", handleArrowKeys);
-		return () => window.removeEventListener("keydown", handleArrowKeys);
+		return listenForPlaybackShortcuts(handleArrowKeys);
 	}, [actualDuration, audio, end, startEnd]);
 
 	// The interval is parent-owned (AudioInterface), so nothing else clears it
@@ -174,15 +169,12 @@ export function useRangeSliderState(args: {
 	}, [audio, playing, stopPlayback]);
 
 	useEffect(() => {
-		const handleSpace = (event: KeyboardEvent) => {
-			if (event.key !== " " && event.code !== "Space") return;
-			if (playbackShortcutTargetAcceptsText(event.target)) return;
-			if (event.repeat) return;
-			event.preventDefault();
-			togglePlay();
+		const handleSpace = (event: KeyboardEvent): boolean => {
+			if (event.key !== " " && event.code !== "Space") return false;
+			if (!event.repeat) togglePlay();
+			return true;
 		};
-		window.addEventListener("keydown", handleSpace);
-		return () => window.removeEventListener("keydown", handleSpace);
+		return listenForPlaybackShortcuts(handleSpace);
 	}, [togglePlay]);
 
 	const handleChange = (newValue: number[]) => {

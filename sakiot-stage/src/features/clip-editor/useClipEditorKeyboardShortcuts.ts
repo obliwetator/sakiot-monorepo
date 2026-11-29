@@ -1,8 +1,5 @@
 import { useEffect, useRef } from "react";
-import {
-	playbackShortcutTargetAcceptsText,
-	playbackShortcutTargetOwnsArrows,
-} from "../audio-dashboard/playbackShortcuts";
+import { listenForPlaybackShortcuts } from "../audio-dashboard/playbackShortcuts";
 import { isEffectSettingsJsonShortcut } from "./effectSettingsJson";
 import { isInspectorFeatureDisabled } from "./inspectorFeaturePolicy";
 import type { UseClipEditorReturn } from "./useClipEditor";
@@ -21,117 +18,89 @@ export function useClipEditorKeyboardShortcuts(
 		openOptionsRef.current = openOptions;
 	}, [editor, openEffectSettingsJson, openOptions]);
 
+	// Works in text fields too, as the effect settings are edited in one.
 	useEffect(() => {
-		const handleShortcut = (event: KeyboardEvent) => {
+		const handleJsonShortcut = (event: KeyboardEvent) => {
+			if (!isEffectSettingsJsonShortcut(event)) return;
+			event.preventDefault();
+			openEffectSettingsJsonRef.current();
+		};
+		window.addEventListener("keydown", handleJsonShortcut);
+		return () => window.removeEventListener("keydown", handleJsonShortcut);
+	}, []);
+
+	useEffect(() => {
+		const handleShortcut = (event: KeyboardEvent): boolean => {
+			if (isEffectSettingsJsonShortcut(event)) return false;
 			const current = editorRef.current;
-			if (isEffectSettingsJsonShortcut(event)) {
-				event.preventDefault();
-				openEffectSettingsJsonRef.current();
-				return;
-			}
-			if (playbackShortcutTargetAcceptsText(event.target)) return;
 			const modifier = event.ctrlKey || event.metaKey;
-			if (modifier && event.key.toLowerCase() === "z") {
-				event.preventDefault();
+			const key = event.key.toLowerCase();
+			if (modifier && key === "z") {
 				if (event.shiftKey) current.redo();
 				else current.undo();
-				return;
+				return true;
 			}
-			if (modifier && event.key.toLowerCase() === "y") {
-				event.preventDefault();
+			if (modifier && key === "y") {
 				current.redo();
-				return;
+				return true;
 			}
-			if (modifier && event.key.toLowerCase() === "c") {
-				if (current.selectedSegment) {
-					event.preventDefault();
-					current.copy();
-				}
-				return;
+			if (modifier && key === "c") {
+				if (!current.selectedSegment) return false;
+				current.copy();
+				return true;
 			}
-			if (modifier && event.key.toLowerCase() === "x") {
-				if (current.selectedSegment) {
-					event.preventDefault();
-					current.cut();
-				}
-				return;
+			if (modifier && key === "x") {
+				if (!current.selectedSegment) return false;
+				current.cut();
+				return true;
 			}
-			if (modifier && event.key.toLowerCase() === "v") {
-				event.preventDefault();
+			if (modifier && key === "v") {
 				current.paste();
-				return;
+				return true;
 			}
-			if (modifier && event.key.toLowerCase() === "a") {
-				event.preventDefault();
+			if (modifier && key === "a") {
 				current.selectMany(current.edit.segments.map((segment) => segment.id));
-				return;
+				return true;
 			}
 			if (modifier && event.key === ",") {
-				event.preventDefault();
 				openOptionsRef.current();
-				return;
+				return true;
 			}
-			if (modifier) return;
+			if (modifier) return false;
 			if (event.key === "Escape") {
-				if (current.selectedSegments.length > 0) {
-					event.preventDefault();
-					current.select(null);
-				}
-				return;
+				if (current.selectedSegments.length === 0) return false;
+				current.select(null);
+				return true;
 			}
 			if (event.key === " " || event.code === "Space") {
-				if (event.repeat) return;
-				event.preventDefault();
-				current.togglePlay();
-				return;
+				if (!event.repeat) current.togglePlay();
+				return true;
 			}
 			const segment = current.selectedSegment;
+			const selected = current.selectedSegments.length;
 			if (event.key === "Delete" || event.key === "Backspace") {
-				if (segment) {
-					if (
-						isInspectorFeatureDisabled(
-							"delete",
-							current.selectedSegments.length,
-						)
-					)
-						return;
-					event.preventDefault();
-					current.removeSelected();
+				if (!segment || isInspectorFeatureDisabled("delete", selected)) {
+					return false;
 				}
-				return;
+				current.removeSelected();
+				return true;
 			}
-			if (segment) {
-				if (event.key === "s" || event.key === "S") {
-					if (
-						isInspectorFeatureDisabled("split", current.selectedSegments.length)
-					)
-						return;
-					event.preventDefault();
-					current.splitSelectedAtPlayhead();
-					return;
-				}
-				if (event.key === "r" || event.key === "R") {
-					if (
-						isInspectorFeatureDisabled(
-							"reverse",
-							current.selectedSegments.length,
-						)
-					)
-						return;
-					event.preventDefault();
-					current.toggleReverse();
-					return;
-				}
-				if (event.key === "m" || event.key === "M") {
-					event.preventDefault();
-					current.mergeSelected();
-					return;
-				}
+			if (segment && key === "s") {
+				if (isInspectorFeatureDisabled("split", selected)) return false;
+				current.splitSelectedAtPlayhead();
+				return true;
 			}
-			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-			if (playbackShortcutTargetOwnsArrows(event.target)) return;
+			if (segment && key === "r") {
+				if (isInspectorFeatureDisabled("reverse", selected)) return false;
+				current.toggleReverse();
+				return true;
+			}
+			if (segment && key === "m") {
+				current.mergeSelected();
+				return true;
+			}
+			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return false;
 			const distance = event.shiftKey ? 1 : 0.1;
-			event.preventDefault();
 			current.setPosition(
 				Math.max(
 					0,
@@ -139,8 +108,8 @@ export function useClipEditorKeyboardShortcuts(
 						(event.key === "ArrowRight" ? distance : -distance),
 				),
 			);
+			return true;
 		};
-		window.addEventListener("keydown", handleShortcut);
-		return () => window.removeEventListener("keydown", handleShortcut);
+		return listenForPlaybackShortcuts(handleShortcut);
 	}, []);
 }
