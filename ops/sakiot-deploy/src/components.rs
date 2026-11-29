@@ -72,6 +72,9 @@ pub fn components_for_paths<S: AsRef<str>>(paths: &[S]) -> Vec<Component> {
             select(&[Component::Web]);
         } else if path.starts_with("sakiot-stage/") || path.starts_with("sakiot_stage/") {
             select(&[Component::Frontend]);
+        } else if path.starts_with("sakiot-hls/") {
+            // Live HLS, which only the web server serves.
+            select(&[Component::Web]);
         } else if path.starts_with("sakiot-dsp/") || path.starts_with("sakiot-DSP/") {
             // Compiled natively into web-server and to WASM for the frontend.
             select(&[Component::Web, Component::Frontend]);
@@ -187,6 +190,11 @@ mod tests {
     fn dsp_paths_map_to_web_and_frontend() {
         assert_components(&["sakiot-dsp/src/lib.rs"], &[Web, Frontend]);
         assert_components(&["sakiot-DSP/src/lib.rs"], &[Web, Frontend]);
+    }
+
+    #[test]
+    fn the_live_hls_crate_maps_to_web() {
+        assert_components(&["sakiot-hls/src/index.rs"], &[Web]);
     }
 
     #[test]

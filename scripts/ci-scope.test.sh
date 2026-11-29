@@ -82,6 +82,11 @@ assert_scope \
   "sakiot-peaks/src/lib.rs"
 
 assert_scope \
+  "live HLS crate" \
+  true false false false false \
+  "sakiot-hls/src/index.rs"
+
+assert_scope \
   "shared permissions crate" \
   true false false false false \
   "sakiot-permissions/src/access.rs"

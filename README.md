@@ -10,6 +10,7 @@ web application lets members browse, play, clip and edit the recordings.
 | `sakiot-stage` | React frontend ([README](sakiot-stage/README.md)) |
 | `sakiot-dsp` | Clip-editor audio processing, native and WASM ([README](sakiot-dsp/README.md)) |
 | `sakiot-db` | PostgreSQL migrations and backup scripts ([README](sakiot-db/README.md)) |
+| `sakiot-hls` | HLS for a recording still being written, straight from its Ogg file |
 | `sakiot-paths` | Shared media file layout |
 | `sakiot-peaks` | Waveform peaks, written while recording |
 | `sakiot-permissions` | Permission rules: who may do what in a guild |

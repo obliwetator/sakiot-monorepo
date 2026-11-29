@@ -1,0 +1,16 @@
+[package]
+name = "sakiot-hls"
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+edition = "2024"
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+ogg = "0.9"
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@ members = [
     "ops/sakiot-deploy",
     "ops/sakiot-speakers",
     "sakiot-dsp",
+    "sakiot-hls",
     "sakiot-paths",
     "sakiot-peaks",
     "sakiot-permissions",

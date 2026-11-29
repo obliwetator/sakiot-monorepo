@@ -4830,6 +4830,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakiot-hls"
+version = "1.15.0"
+dependencies = [
+ "ogg",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sakiot-paths"
 version = "1.15.0"
 

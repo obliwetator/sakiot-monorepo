@@ -35,7 +35,7 @@ while IFS= read -r path; do
     deny.toml)
       rust=true
       ;;
-    .sqlx/*|fbi-agent/*|sakiot-paths/*|sakiot-peaks/*|sakiot-permissions/*|\
+    .sqlx/*|fbi-agent/*|sakiot-hls/*|sakiot-paths/*|sakiot-peaks/*|sakiot-permissions/*|\
     sakiot-process/*|sakiot-storage/*|sakiot-db/migrations/*|scripts/sqlx-*)
       rust=true
       ;;

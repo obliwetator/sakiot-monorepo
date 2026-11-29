@@ -13,6 +13,7 @@ is the map that sits above them.
 | `web-server` | Rust service | HTTP API, authentication, media rendering and serving, gRPC client to the agent. |
 | `sakiot-stage` | React SPA | The user interface. Talks only to `web-server`'s HTTP API. |
 | `sakiot-db` | Migrations | Sole owner of the PostgreSQL schema. Neither service migrates at startup. |
+| `sakiot-hls` | Rust crate | HLS from an Ogg/Opus file that may still be growing: a page index, the playlist and fMP4 segments, with no I/O of its own. `web-server`'s live audio does not use it yet: it still remuxes with ffmpeg. |
 | `sakiot-paths` | Rust crate | The filesystem and URL layout, shared so both services agree on where media lives. |
 | `sakiot-peaks` | Rust crate | The waveform peaks format. `fbi-agent` writes peaks while recording; `web-server` reads them, and decodes audio that has none. |
 | `sakiot-permissions` | Rust crate | The permission evaluator: guild facts in, capabilities out, with no I/O. Used by `web-server` and `fbi-agent`. |
