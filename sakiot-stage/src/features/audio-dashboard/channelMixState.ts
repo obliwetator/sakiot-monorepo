@@ -3,7 +3,14 @@ import type {
 	ChannelMixResponse,
 	ChannelMixSourceSegment,
 } from "../../app/apiSlice";
-import { LIVE_CATCH_UP_SLACK_SECONDS } from "./logicalSessionPlaybackState";
+
+/**
+ * How far a live source's playlist may end behind the end the server reports
+ * for it. The server lists a 2 s segment once it is complete and the
+ * recorder writes 500 ms pages, so a playlist ends up to 2.5 s behind the
+ * recording, and the player re-reads it every 2 s.
+ */
+const LIVE_LATENCY_SECONDS = 5;
 
 const CHANNEL_MIX_STATUSES = [
 	"unavailable",
@@ -79,37 +86,19 @@ function reachOnMixMs(segment: LiveSourceExtent, reachSeconds: number): number {
 }
 
 /**
- * Whether a live source's playlist is still far behind the end the server
- * reported for it: the server builds a live playlist from the start of the
- * recording when a listener first asks, much faster than real time.
- */
-export function liveSourceCatchingUp(
-	segment: LiveSourceExtent,
-	reachSeconds: number,
-): boolean {
-	return (
-		reachOnMixMs(segment, reachSeconds) <
-		segment.end_ms - LIVE_CATCH_UP_SLACK_SECONDS * 1_000
-	);
-}
-
-/**
- * Where a live source's audio ends now, on the mix timeline. A playlist not
- * loaded yet, or one the server is still building, says nothing about that:
- * the edge is then `LIVE_CATCH_UP_SLACK_SECONDS` before the end the server
- * reported, which a caught-up playlist always reaches.
+ * Where a live source's audio ends now, on the mix timeline: where its
+ * playlist ends (`reachSeconds`), or, before the playlist is loaded,
+ * `LIVE_LATENCY_SECONDS` before the end the server reported.
  */
 export function liveSourceEdgeMs(
 	segment: LiveSourceExtent,
 	reachSeconds: number | null,
 ): number {
-	const behindReported = Math.max(
+	if (reachSeconds !== null) return reachOnMixMs(segment, reachSeconds);
+	return Math.max(
 		segment.start_ms,
-		segment.end_ms - LIVE_CATCH_UP_SLACK_SECONDS * 1_000,
+		segment.end_ms - LIVE_LATENCY_SECONDS * 1_000,
 	);
-	return reachSeconds === null
-		? behindReported
-		: Math.max(behindReported, reachOnMixMs(segment, reachSeconds));
 }
 
 /**

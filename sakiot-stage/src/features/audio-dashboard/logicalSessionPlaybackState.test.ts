@@ -116,53 +116,17 @@ describe("silence-removal status parsing", () => {
 });
 
 describe("where a live fragment starts", () => {
-	// A four-hour fragment whose playlist the server rebuilt from its start.
-	const building = {
-		reachSeconds: 1_000,
-		recordedSeconds: 14_400,
-		grownSeconds: 0,
-		waitedSeconds: 0,
-	};
-
-	test("a position the playlist covers plays as asked", () => {
-		expect(liveStartSeconds(500, building)).toBe(500);
+	test("a position its playlist covers plays as asked", () => {
+		expect(liveStartSeconds(500, 14_396)).toBe(500);
+		expect(liveStartSeconds(14_394, 14_396)).toBe(14_394);
 	});
 
-	test("a position past a playlist that is still catching up waits", () => {
-		expect(liveStartSeconds(10_000, building)).toBeNull();
-		expect(
-			liveStartSeconds(10_000, {
-				...building,
-				reachSeconds: 9_000,
-				grownSeconds: 8_000,
-				waitedSeconds: 20,
-			}),
-		).toBeNull();
+	test("past its playlist, playback starts behind the live edge", () => {
+		expect(liveStartSeconds(14_399, 14_396)).toBe(14_394);
+		expect(liveStartSeconds(5, 1)).toBe(0);
 	});
 
-	test("past a caught-up playlist, playback starts behind its live edge", () => {
-		expect(
-			liveStartSeconds(14_399, { ...building, reachSeconds: 14_396 }),
-		).toBe(14_394);
-	});
-
-	test("a playlist that stops outpacing real time is as far as it goes", () => {
-		// Still inside the grace period: keep waiting.
-		expect(liveStartSeconds(10_000, { ...building, waitedSeconds: 5 })).toBe(
-			null,
-		);
-		// Stalled.
-		expect(liveStartSeconds(10_000, { ...building, waitedSeconds: 6 })).toBe(
-			998,
-		);
-		// Growing only as fast as the recording.
-		expect(
-			liveStartSeconds(10_000, {
-				...building,
-				reachSeconds: 1_006,
-				grownSeconds: 6,
-				waitedSeconds: 6,
-			}),
-		).toBe(1_004);
+	test("before the playlist is known, playback starts as asked", () => {
+		expect(liveStartSeconds(10_000, null)).toBe(10_000);
 	});
 });

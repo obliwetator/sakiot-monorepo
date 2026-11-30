@@ -314,13 +314,6 @@ export function ChannelMixPlayer(props: {
 				onSeek={seekPreview}
 				onSeekPreview={setPreviewSeekPreviewMs}
 				positionAriaLabel="Channel mix preview position"
-				rightDetail={
-					preview.waitingForPlaylist && (
-						<p role="status" className="leading-6 text-muted text-sm">
-							Loading live audio up to here…
-						</p>
-					)
-				}
 			/>
 			<PlaybackControls
 				playing={preview.playing}

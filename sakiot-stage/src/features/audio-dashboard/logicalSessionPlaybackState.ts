@@ -89,56 +89,19 @@ export function isSameTimelineSegment(
 }
 
 /**
- * How far a live fragment's playlist may trail what the manifest says the
- * fragment has recorded and still be at its live edge. ffmpeg lists a 2 s
- * segment once it is complete, the player re-reads the playlist every 2 s,
- * and the bot writes ~500 ms pages, so the edge trails by up to about 5 s.
- */
-export const LIVE_CATCH_UP_SLACK_SECONDS = 10;
-
-/**
- * How long a wait gives a live playlist to show it is catching up: three
- * re-reads at its 2 s target duration.
- */
-export const LIVE_CATCH_UP_GRACE_SECONDS = 6;
-
-export interface LivePlaylistReach {
-	/** How far the fragment's media reaches now, in fragment seconds. */
-	reachSeconds: number;
-	/** How much the latest manifest says the fragment has recorded. */
-	recordedSeconds: number;
-	/** How far the reach has moved since the wait began. */
-	grownSeconds: number;
-	/** Wall-clock seconds since the wait began. */
-	waitedSeconds: number;
-}
-
-/**
- * Where a live fragment's media starts for `wantedSeconds`, or `null` to wait
- * for its playlist.
- *
- * The server builds a live playlist from the start of the recording when a
- * listener first asks for it, and again after a minute without one. It
- * remuxes hundreds of times faster than real time, but until it catches up
- * the playlist ends far behind what has been recorded, and the element clamps
- * a seek past that end. A position the playlist has not reached yet waits
- * for it.
- *
- * A caught-up playlist's end is the live edge: playback starts
- * `LIVE_EDGE_MARGIN_SECONDS` behind it. So it does once a playlist stops
- * outpacing real time, as one whose recording stalls does, rather than wait
- * for audio that will not come.
+ * Where a live fragment's media starts for `wantedSeconds`: there, or
+ * `LIVE_EDGE_MARGIN_SECONDS` behind the end of its playlist if that comes
+ * first, rather than stall at the very end. `reachSeconds` is that end,
+ * `null` while the player does not know it yet. The playlist covers what has
+ * been recorded up to a few seconds ago.
  */
 export function liveStartSeconds(
 	wantedSeconds: number,
-	reach: LivePlaylistReach,
-): number | null {
-	const edge = Math.max(0, reach.reachSeconds - LIVE_EDGE_MARGIN_SECONDS);
-	if (wantedSeconds <= edge) return wantedSeconds;
-	const caughtUp =
-		reach.reachSeconds >= reach.recordedSeconds - LIVE_CATCH_UP_SLACK_SECONDS;
-	const catchingUp =
-		reach.waitedSeconds < LIVE_CATCH_UP_GRACE_SECONDS ||
-		reach.grownSeconds >= 2 * reach.waitedSeconds;
-	return caughtUp || !catchingUp ? edge : null;
+	reachSeconds: number | null,
+): number {
+	if (reachSeconds === null) return wantedSeconds;
+	return Math.min(
+		wantedSeconds,
+		Math.max(0, reachSeconds - LIVE_EDGE_MARGIN_SECONDS),
+	);
 }

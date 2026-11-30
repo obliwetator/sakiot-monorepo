@@ -36,15 +36,7 @@ export interface SegmentedSessionSnapshot {
 	readonly seekPreviewMs: number | null;
 	readonly playing: boolean;
 	readonly boundActive: boolean;
-	/**
-	 * Playback waits at the playhead for a live fragment's playlist, which
-	 * the server is still building, to reach it.
-	 */
-	readonly waitingForPlaylist: boolean;
 }
-
-/** How often a wait for a live playlist checks how far it reaches. */
-const PLAYLIST_REACH_POLL_MS = 250;
 
 /**
  * Plays a logical session as one timeline over its segments: recorded
@@ -66,7 +58,6 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 	private audio: HTMLAudioElement | null = null;
 	private hls: Hls | null = null;
 	private animation: number | null = null;
-	private playlistPoll: ReturnType<typeof setInterval> | null = null;
 	private generation = 0;
 	private mediaRetry = false;
 	private activeSegment: PlaybackSegment | null = null;
@@ -84,7 +75,6 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 			seekPreviewMs: null,
 			playing: false,
 			boundActive: false,
-			waitingForPlaylist: false,
 		});
 		this.segments = options.segments;
 		this.durationMs = options.durationMs;
@@ -212,88 +202,6 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 		return Math.min(latest.end_ms, this.durationMs);
 	}
 
-	/** How much of `segment` the latest manifest says has been recorded. */
-	private recordedSeconds(segment: PlaybackSegment): number {
-		const latest =
-			this.segments.find((candidate) =>
-				isSameTimelineSegment(candidate, segment),
-			) ?? segment;
-		return Math.max(0, latest.end_ms - latest.start_ms) / 1_000;
-	}
-
-	/**
-	 * Where a seek to `wantedSeconds` lands in a playing live fragment, or
-	 * `null` when it has to wait for the playlist to get there.
-	 */
-	private liveSeekSeconds(
-		audio: HTMLAudioElement,
-		segment: PlaybackSegment,
-		wantedSeconds: number,
-	): number | null {
-		const reachSeconds = liveMediaReachSeconds(audio);
-		if (reachSeconds === null) return wantedSeconds;
-		return liveStartSeconds(wantedSeconds, {
-			reachSeconds,
-			recordedSeconds: this.recordedSeconds(segment),
-			grownSeconds: 0,
-			waitedSeconds: 0,
-		});
-	}
-
-	/**
-	 * Starts a live fragment's media at `wantedSeconds`, or holds the playhead
-	 * there until its playlist reaches it (see `liveStartSeconds`).
-	 * `playlistEndSeconds` stands in for the element's own reach until it has
-	 * one: hls.js knows the playlist before the element has any media.
-	 */
-	private playLive(
-		audio: HTMLAudioElement,
-		segment: PlaybackSegment,
-		wantedSeconds: number,
-		playlistEndSeconds: number | null,
-		playFrom: (seconds: number) => void,
-	): void {
-		const reach = () => liveMediaReachSeconds(audio) ?? playlistEndSeconds;
-		const firstReach = reach();
-		if (firstReach === null) {
-			playFrom(wantedSeconds);
-			return;
-		}
-		const waitStartedAt = performance.now();
-		const startSeconds = () => {
-			const reachSeconds = reach() ?? firstReach;
-			return liveStartSeconds(wantedSeconds, {
-				reachSeconds,
-				recordedSeconds: this.recordedSeconds(segment),
-				grownSeconds: reachSeconds - firstReach,
-				waitedSeconds: (performance.now() - waitStartedAt) / 1_000,
-			});
-		};
-		const now = startSeconds();
-		if (now !== null) {
-			playFrom(now);
-			return;
-		}
-		this.publish({
-			positionMs: segment.start_ms + wantedSeconds * 1_000,
-			waitingForPlaylist: true,
-		});
-		const generation = this.generation;
-		this.playlistPoll = setInterval(() => {
-			if (this.generation !== generation) return;
-			const start = startSeconds();
-			if (start !== null) playFrom(start);
-		}, PLAYLIST_REACH_POLL_MS);
-	}
-
-	private stopWaitingForPlaylist(): void {
-		if (this.playlistPoll !== null) {
-			clearInterval(this.playlistPoll);
-			this.playlistPoll = null;
-		}
-		this.publish({ waitingForPlaylist: false });
-	}
-
 	/**
 	 * A seek to the end of a session that is still recording lands inside its
 	 * live fragment, whose media holds it behind the playlist's end, rather
@@ -363,13 +271,11 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 		audio.playbackRate = this.rate;
 		this.audio = audio;
 		const failSegment = (message: string) => {
-			this.stopWaitingForPlaylist();
 			this.onError(message);
 			this.publish({ playing: false });
 			this.bound.clear();
 		};
 		const playFrom = (localSeconds: number) => {
-			this.stopWaitingForPlaylist();
 			audio.currentTime = localSeconds;
 			// Near the end of a live fragment playback starts earlier than
 			// asked; the playhead shows where.
@@ -385,17 +291,15 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 			if (this.generation !== generation) return;
 			this.mediaRetry = false;
 			const wantedSeconds = Math.max(0, (position - segment.start_ms) / 1_000);
-			if (segment.kind === "active_hls") {
-				this.playLive(
-					audio,
-					segment,
-					wantedSeconds,
-					playlistEndSeconds,
-					playFrom,
-				);
-			} else {
-				playFrom(playableSeconds(audio, wantedSeconds));
-			}
+			// hls.js knows the playlist before the element has any media.
+			playFrom(
+				segment.kind === "active_hls"
+					? liveStartSeconds(
+							wantedSeconds,
+							liveMediaReachSeconds(audio) ?? playlistEndSeconds,
+						)
+					: playableSeconds(audio, wantedSeconds),
+			);
 		};
 		const retryOrFail = () => {
 			const generationMatches = this.generation === generation;
@@ -426,9 +330,6 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 		// keep `timeupdate` as the fallback for throttled or hidden tabs.
 		const syncFromAudio = () => {
 			if (this.generation !== generation) return false;
-			// hls.js moves the element to where it started loading; the
-			// playhead stays where playback waits.
-			if (this.snapshot.waitingForPlaylist) return true;
 			const mediaSeconds = audio.currentTime;
 			if (!Number.isFinite(mediaSeconds)) return true;
 			const logical = segment.start_ms + mediaSeconds * 1_000;
@@ -509,7 +410,6 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 	};
 
 	private stopSource(): void {
-		this.stopWaitingForPlaylist();
 		if (this.animation !== null) {
 			cancelAnimationFrame(this.animation);
 			this.animation = null;
@@ -525,16 +425,14 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 	}
 
 	/**
-	 * Seeks the playing media in place when the position is in it and
-	 * reachable now. Otherwise the source starts over there, which also
-	 * covers a seek that has to wait for a live playlist.
+	 * Seeks the playing media in place when the position is in it. Otherwise
+	 * the source starts over there.
 	 */
 	private seekWithinSource(position: number): void {
 		const targetSegment = segmentAtPosition(this.segments, position);
 		const audio = this.audio;
 		if (
 			this.snapshot.playing &&
-			!this.snapshot.waitingForPlaylist &&
 			audio &&
 			targetSegment &&
 			isSameMediaSegment(this.activeSegment, targetSegment)
@@ -546,15 +444,13 @@ export class SegmentedSessionEngine extends PlaybackStore<SegmentedSessionSnapsh
 				);
 				const localSeconds =
 					targetSegment.kind === "active_hls"
-						? this.liveSeekSeconds(audio, targetSegment, wantedSeconds)
+						? liveStartSeconds(wantedSeconds, liveMediaReachSeconds(audio))
 						: playableSeconds(audio, wantedSeconds);
-				if (localSeconds !== null) {
-					audio.currentTime = localSeconds;
-					this.publish({
-						positionMs: targetSegment.start_ms + localSeconds * 1_000,
-					});
-					return;
-				}
+				audio.currentTime = localSeconds;
+				this.publish({
+					positionMs: targetSegment.start_ms + localSeconds * 1_000,
+				});
+				return;
 			} catch {
 				// Replacing the source below handles media that cannot seek in place.
 			}

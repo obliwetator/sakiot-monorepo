@@ -281,43 +281,58 @@ interface MockAudioOptions {
 	stillRecording?: boolean;
 	/**
 	 * Serve the session as recording one live fragment through HLS, whose
-	 * playlist lists the first `listedSeconds()` of `e2e/live-hls`, as the
-	 * server's playlist does while it rebuilds it from the start of the
-	 * recording.
+	 * playlist lists the first `listedSeconds()` of `e2e/live-hls`.
+	 * `servedPlaylists`, when given, records each playlist served: in full, or
+	 * as a delta update.
 	 */
-	liveFragment?: { listedSeconds: () => number };
+	liveFragment?: {
+		listedSeconds: () => number;
+		servedPlaylists?: ("full" | "delta")[];
+	};
 }
 
 /**
- * How long the live fragment in `e2e/live-hls` is: two minutes of silent
- * Opus, remuxed the way `audio/live.rs` does but into one byte-ranged file:
+ * How long the live fragment in `e2e/live-hls` is: two minutes of silence,
+ * recorded the way the bot records and served by `sakiot-hls` the way
+ * `web-server` serves a recording in progress:
  *
- *     ffmpeg -f lavfi -i anullsrc=r=48000:cl=mono -t 120 -c:a libopus \
- *       -b:a 6k -page_duration 500000 src.ogg
- *     ffmpeg -i src.ogg -c:a copy -f hls -hls_time 2 -hls_list_size 0 \
- *       -hls_flags independent_segments+single_file -hls_playlist_type vod \
- *       -hls_segment_type fmp4 -hls_segment_filename media.m4s playlist.m3u8
+ *     cargo run -p sakiot-hls --example e2e_fixture -- sakiot-stage/e2e/live-hls
  */
 const LIVE_FRAGMENT_SECONDS = 120;
-const LIVE_PLAYLIST_PATH = `/audio/sessions/${SESSION_ID}/live/1/playlist.m3u8`;
-const LIVE_MEDIA_PATH = `/audio/sessions/${SESSION_ID}/live/1/media.m4s`;
-/** ffmpeg's playlist for the whole fragment: one byte range per 2 s segment. */
-const LIVE_VOD_PLAYLIST = readFileSync(
-	new URL("./live-hls/playlist.m3u8", import.meta.url),
-	"utf8",
-);
-const LIVE_MEDIA = readFileSync(
-	new URL("./live-hls/media.m4s", import.meta.url),
-);
+const LIVE_PATH = `/audio/sessions/${SESSION_ID}/live/1`;
+const LIVE_PLAYLIST_PATH = `${LIVE_PATH}/playlist.m3u8`;
+function liveFixture(name: string): Buffer {
+	return readFileSync(new URL(`./live-hls/${name}`, import.meta.url));
+}
+/** The server's playlist for the whole fragment, and its delta update. */
+const LIVE_PLAYLIST = liveFixture("playlist.m3u8").toString("utf8");
+const LIVE_DELTA_PLAYLIST = liveFixture("playlist-delta.m3u8").toString("utf8");
+const LIVE_INIT = liveFixture("init.mp4");
+/** `seg_0.m4s` onwards, split from `media.m4s`: each a `moof` and an `mdat`. */
+const LIVE_SEGMENTS = (() => {
+	const media = liveFixture("media.m4s");
+	const segments: Buffer[] = [];
+	for (let offset = 0; offset < media.length; ) {
+		const moof = media.readUInt32BE(offset);
+		const mdat = media.readUInt32BE(offset + moof);
+		segments.push(media.subarray(offset, offset + moof + mdat));
+		offset += moof + mdat;
+	}
+	return segments;
+})();
+
+/** The fixture's `init.mp4` or media segment at `path`, if it is one. */
+function liveMediaAt(path: string): Buffer | undefined {
+	if (!path.startsWith(`${LIVE_PATH}/`)) return undefined;
+	const name = path.slice(LIVE_PATH.length + 1);
+	if (name === "init.mp4") return LIVE_INIT;
+	const segment = /^seg_(\d+)\.m4s$/.exec(name)?.[1];
+	return segment === undefined ? undefined : LIVE_SEGMENTS[Number(segment)];
+}
 
 /** The live playlist while it lists only the first `seconds` of the fragment. */
 function livePlaylist(seconds: number): string {
-	const [header = "", ...entries] = LIVE_VOD_PLAYLIST.replace(
-		"#EXT-X-ENDLIST\n",
-		"",
-	)
-		.replace("#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-PLAYLIST-TYPE:EVENT")
-		.split(/(?=#EXTINF:)/);
+	const [header = "", ...entries] = LIVE_PLAYLIST.split(/(?=#EXTINF:)/);
 	let listed = 0;
 	let body = header;
 	for (const entry of entries) {
@@ -499,6 +514,14 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 			return;
 		}
 		if (options.liveFragment && path === LIVE_PLAYLIST_PATH) {
+			const listedSeconds = options.liveFragment.listedSeconds();
+			// The server answers a delta request with a delta update. Only the
+			// whole fragment's is in the fixture; a full playlist is also a
+			// valid answer.
+			const delta =
+				url.searchParams.get("_HLS_skip") === "YES" &&
+				listedSeconds >= LIVE_FRAGMENT_SECONDS;
+			options.liveFragment.servedPlaylists?.push(delta ? "delta" : "full");
 			await route.fulfill({
 				status: 200,
 				headers: {
@@ -506,22 +529,20 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 					"Cache-Control": "no-cache",
 					"Content-Type": "application/vnd.apple.mpegurl",
 				},
-				body: livePlaylist(options.liveFragment.listedSeconds()),
+				body: delta ? LIVE_DELTA_PLAYLIST : livePlaylist(listedSeconds),
 			});
 			return;
 		}
-		if (options.liveFragment && path === LIVE_MEDIA_PATH) {
-			const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers().range ?? "");
-			const start = Number(range?.[1] ?? 0);
-			const end = Number(range?.[2] ?? LIVE_MEDIA.length - 1);
+		const liveMedia = options.liveFragment ? liveMediaAt(path) : undefined;
+		if (liveMedia) {
 			await route.fulfill({
-				status: range ? 206 : 200,
+				status: 200,
 				headers: {
 					...corsHeaders,
-					"Content-Range": `bytes ${start}-${end}/${LIVE_MEDIA.length}`,
-					"Content-Type": "video/mp4",
+					"Cache-Control": "private, max-age=31536000, immutable",
+					"Content-Type": "audio/mp4",
 				},
-				body: LIVE_MEDIA.subarray(start, end + 1),
+				body: liveMedia,
 			});
 			return;
 		}
@@ -1365,16 +1386,18 @@ test("playback shortcuts work after a click anywhere, and a control reached by T
 	await expect(position).toHaveText(seeked ?? "");
 });
 
-test("a seek deep into a live recording waits for its playlist to get there", async ({
+test("a seek deep into a live recording plays there at once", async ({
 	page,
 }) => {
-	// The server rebuilds a live playlist from the start of the recording,
-	// much faster than real time; until it catches up the playlist ends far
-	// behind what has been recorded. Playback used to start at that end.
-	let listedSeconds = 10;
+	// The server's first playlist covers the whole recording. A seek used to
+	// start where a playlist it was still rebuilding ended, far behind.
+	const servedPlaylists: ("full" | "delta")[] = [];
 	await probeLivePlayback(page);
 	await mockAudioApi(page, {
-		liveFragment: { listedSeconds: () => listedSeconds },
+		liveFragment: {
+			listedSeconds: () => LIVE_FRAGMENT_SECONDS,
+			servedPlaylists,
+		},
 	});
 	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
 	const normalPanel = page.getByRole("tabpanel", {
@@ -1391,27 +1414,26 @@ test("a seek deep into a live recording waits for its playlist to get there", as
 	});
 	await goTo.fill("01:40");
 	await goTo.press("Enter");
-	const waiting = normalPanel.getByRole("status");
-	await expect(waiting).toHaveText("Loading live audio up to here…");
-	await expect(normalPanel.getByText(/^Recording 01:40 \//)).toBeVisible();
-
-	// The playlist reaches the seek on its next refresh.
-	listedSeconds = LIVE_FRAGMENT_SECONDS;
-	await expect(waiting).toHaveCount(0);
+	// The playlist already reaches the seek, so the playing media seeks in
+	// place, to where the seek asked.
 	await expect.poll(playingAt).toBeGreaterThan(100);
-	// Played from the start, then from where the seek asked: never from the
-	// end of the playlist the seek first found.
+	await expect(normalPanel.getByText(/^Recording 01:4\d \//)).toBeVisible();
 	expect(
 		await page.evaluate(() => window.__livePlaybackProbe.firstPlayedFrom),
-	).toEqual([0, 100]);
+	).toEqual([0]);
+
+	// hls.js keeps the playlist current with the server's delta updates.
+	await expect.poll(() => servedPlaylists.includes("delta")).toBe(true);
+	await expect.poll(playingAt).toBeGreaterThan(102);
 });
 
 test("a live channel mix source sits out until its playlist reaches the playhead", async ({
 	page,
 }) => {
-	// The mix's clock runs on regardless; a source whose playlist the server is
-	// still building used to play from that playlist's end, out of step.
-	let listedSeconds = 10;
+	// Past the live edge the mix's clock runs on, but a source's playlist ends
+	// a few seconds behind the recording. Playing from where it ends would put
+	// the source out of step with the mix.
+	let listedSeconds = 90;
 	await probeLivePlayback(page);
 	await mockAudioApi(page, {
 		channelMixReady: true,
@@ -1429,12 +1451,23 @@ test("a live channel mix source sits out until its playlist reaches the playhead
 	await goTo.fill("01:40");
 	await goTo.press("Enter");
 	await mixPanel.getByRole("button", { name: "Play", exact: true }).click();
-	const waiting = mixPanel.getByRole("status");
-	await expect(waiting).toHaveText("Loading live audio up to here…");
+
+	// Once the source knows where its playlist ends, and the mix's clock has
+	// then moved on twice, a second of frames that each check the source, it
+	// has still not played.
+	await expect
+		.poll(() =>
+			page.evaluate(() => window.__livePlaybackProbe.audios[0]?.duration),
+		)
+		.toBe(90);
+	const position = mixPanel.getByText(/^Recording \d/);
+	for (let tick = 0; tick < 2; tick += 1) {
+		const shown = await position.textContent();
+		await expect(position).not.toHaveText(shown ?? "");
+	}
 	expect(await livePlayingAt(page)).toBeNull();
 
 	listedSeconds = LIVE_FRAGMENT_SECONDS;
-	await expect(waiting).toHaveCount(0);
 	await expect.poll(() => livePlayingAt(page)).toBeGreaterThan(100);
 	const [firstPlayedFrom] = await page.evaluate(
 		() => window.__livePlaybackProbe.firstPlayedFrom,

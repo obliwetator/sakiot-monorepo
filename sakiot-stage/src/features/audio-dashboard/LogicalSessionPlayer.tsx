@@ -454,19 +454,12 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 							onSeekPreview={setSeekPreviewMs}
 							positionAriaLabel="Logical playback position"
 							rightDetail={
-								<div className="flex flex-wrap items-center gap-x-3">
-									{normal.waitingForPlaylist && (
-										<p role="status" className="leading-6 text-muted text-sm">
-											Loading live audio up to here…
-										</p>
-									)}
-									<p className="leading-6 text-muted text-sm tabular-nums">
-										Real time{" "}
-										{new Date(
-											manifest.started_at_ms + displayedPositionMs,
-										).toLocaleString()}
-									</p>
-								</div>
+								<p className="leading-6 text-muted text-sm tabular-nums">
+									Real time{" "}
+									{new Date(
+										manifest.started_at_ms + displayedPositionMs,
+									).toLocaleString()}
+								</p>
 							}
 						>
 							<AudioEventTimeline

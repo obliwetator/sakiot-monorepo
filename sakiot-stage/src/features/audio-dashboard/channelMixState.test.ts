@@ -4,7 +4,6 @@ import {
 	channelMixPollInterval,
 	clampChannelMixGain,
 	commonLiveSeekPosition,
-	liveSourceCatchingUp,
 	liveSourceEdgeMs,
 	parseChannelMixStatus,
 	shouldSeekSource,
@@ -91,19 +90,15 @@ describe("live channel mix sources", () => {
 	const reachAt = (mixMs: number) =>
 		(mixMs - source.start_ms + source.source_offset_ms) / 1_000;
 
-	test("a playlist far behind the reported end is catching up", () => {
-		expect(liveSourceCatchingUp(source, reachAt(1_000_000))).toBe(true);
-		expect(liveSourceCatchingUp(source, reachAt(14_395_000))).toBe(false);
+	test("the live edge is where the source's playlist ends", () => {
+		expect(liveSourceEdgeMs(source, reachAt(14_397_500))).toBe(14_397_500);
+		// A recording that stalled: its playlist is the truth.
+		expect(liveSourceEdgeMs(source, reachAt(1_000_000))).toBe(1_000_000);
 	});
 
-	test("the live edge is where a caught-up playlist ends", () => {
-		expect(liveSourceEdgeMs(source, reachAt(14_396_000))).toBe(14_396_000);
-	});
-
-	test("without a caught-up playlist the edge stays behind the reported end", () => {
-		expect(liveSourceEdgeMs(source, reachAt(1_000_000))).toBe(14_390_000);
-		expect(liveSourceEdgeMs(source, null)).toBe(14_390_000);
+	test("before its playlist loads the edge stays behind the reported end", () => {
+		expect(liveSourceEdgeMs(source, null)).toBe(14_395_000);
 		// Never before the source starts.
-		expect(liveSourceEdgeMs({ ...source, end_ms: 65_000 }, null)).toBe(60_000);
+		expect(liveSourceEdgeMs({ ...source, end_ms: 62_000 }, null)).toBe(60_000);
 	});
 });
