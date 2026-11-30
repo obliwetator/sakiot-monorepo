@@ -24,6 +24,7 @@ mod page;
 mod playlist;
 
 pub use index::{Fault, OggIndex, OpusHead, SegmentError};
+pub use page::page_checksum;
 pub use playlist::{MediaName, playlist};
 
 /// Opus timestamps count samples at 48 kHz, whatever the input rate was.

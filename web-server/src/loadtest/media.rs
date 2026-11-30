@@ -26,7 +26,9 @@ const CLIP_SECONDS: u32 = 15;
 const MANIFEST: &str = "manifest.json";
 /// Bump when the generated audio changes, so every environment regenerates
 /// it once. 2: concatenations keep 500 ms pages (they had ffmpeg's 1 s).
-const SOURCES_VERSION: u32 = 2;
+/// 3: concatenations get the recorder's granule positions, which live HLS
+/// needs.
+const SOURCES_VERSION: u32 = 3;
 /// The agent ends an Ogg page every 25 packets.
 const PAGE_DURATION_US: &str = "500000";
 
@@ -149,7 +151,7 @@ async fn generate_variant(dir: &Path, variant: u8) -> Result<(Vec<Source>, Sourc
     for minutes in DURATIONS_MINUTES {
         let path = dir.join(format!("rec-{variant}-{minutes}m.ogg"));
         if !path.exists() {
-            produce(&path, |out| {
+            produce_renumbered(&path, |out| {
                 let mut command = ffmpeg();
                 command
                     .args(["-f", "concat", "-safe", "0", "-i"])
@@ -222,6 +224,26 @@ fn ffmpeg() -> Command {
 async fn produce(path: &Path, build: impl FnOnce(&Path) -> Command) -> Result<(), AppError> {
     let temp = path.with_extension("partial.ogg");
     run_ffmpeg(build(&temp)).await?;
+    tokio::fs::rename(&temp, path).await?;
+    Ok(())
+}
+
+/// [`produce`], then [`renumber_granules`](super::ogg::renumber_granules)
+/// before the file gets its name.
+async fn produce_renumbered(
+    path: &Path,
+    build: impl FnOnce(&Path) -> Command,
+) -> Result<(), AppError> {
+    let temp = path.with_extension("partial.ogg");
+    run_ffmpeg(build(&temp)).await?;
+    let renumber = temp.clone();
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let mut data = std::fs::read(&renumber)?;
+        super::ogg::renumber_granules(&mut data)?;
+        std::fs::write(&renumber, data)
+    })
+    .await
+    .map_err(|_| AppError::InternalError)??;
     tokio::fs::rename(&temp, path).await?;
     Ok(())
 }

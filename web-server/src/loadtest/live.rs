@@ -9,6 +9,11 @@
 //! page, as with the recorder. The synthetic agent heartbeats the
 //! fragments. At the end each participant leaves the way a disconnect plays
 //! out: the fragment closes, the session finalizes, presence goes.
+//!
+//! A call can also start as if it had been going for a while
+//! (`elapsed_seconds`): its participants joined that long ago, and their
+//! files get everything recorded since at once, then grow in real time. That
+//! gives a live recording hours long without waiting hours.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -23,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Postgres};
 use tokio::sync::watch;
 
-use super::ogg::Page;
+use super::ogg::{HEADER_PAGES, Page};
 use super::{LoadtestState, authorize, ids, media};
 use crate::config::Config;
 use crate::errors::AppError;
@@ -42,9 +47,13 @@ pub struct StartRequest {
     /// Index into the fixture's channels; the last ones are restricted.
     channel: u32,
     participants: u32,
+    /// The whole call, from when it began.
     duration_seconds: u64,
     /// Participants join evenly spread over this window.
     join_spread_seconds: u64,
+    /// How long ago the call began. Participants who joined by now have
+    /// their files written up to now straight away.
+    elapsed_seconds: u64,
     seed: u64,
 }
 
@@ -56,6 +65,7 @@ impl Default for StartRequest {
             participants: 10,
             duration_seconds: 1800,
             join_spread_seconds: 30,
+            elapsed_seconds: 0,
             seed: 1,
         }
     }
@@ -198,10 +208,12 @@ pub async fn start_call(
         || !(1..=200).contains(&request.participants)
         || !(10..=86_400).contains(&request.duration_seconds)
         || request.join_spread_seconds > request.duration_seconds / 2
+        || request.elapsed_seconds >= request.duration_seconds
     {
         return Err(AppError::BadRequest(
-            "need fixture 1..=999, participants 1..=200, duration_seconds 10..=86400 \
-             and join_spread_seconds <= duration_seconds / 2"
+            "need fixture 1..=999, participants 1..=200, duration_seconds 10..=86400, \
+             join_spread_seconds <= duration_seconds / 2 \
+             and elapsed_seconds < duration_seconds"
                 .into(),
         ));
     }
@@ -253,13 +265,13 @@ pub async fn start_call(
         .map(|source| source.duration_ms)
         .min()
         .unwrap_or(0);
-    let now_ms = Utc::now().timestamp_millis();
-    let ends_ms = now_ms + (request.duration_seconds as i64 * 1000);
+    let started_ms = Utc::now().timestamp_millis() - request.elapsed_seconds as i64 * 1000;
+    let ends_ms = started_ms + (request.duration_seconds as i64 * 1000);
     let spread_ms = request.join_spread_seconds as i64 * 1000;
     let count = candidates.len() as i64;
     let mut plan = Vec::with_capacity(candidates.len());
     for (index, user_id) in candidates.iter().enumerate() {
-        let joins_ms = now_ms + spread_ms * index as i64 / count;
+        let joins_ms = started_ms + spread_ms * index as i64 / count;
         if ends_ms - joins_ms > longest_ms {
             return Err(AppError::BadRequest(format!(
                 "a participant would talk longer than the {} s audio source",
@@ -280,7 +292,7 @@ pub async fn start_call(
         sim_id,
         guild_id: guild_id.to_string(),
         channel_id: channel_id.to_string(),
-        started_ms: now_ms,
+        started_ms,
         ends_ms,
         participants: plan
             .iter()
@@ -316,6 +328,7 @@ pub async fn start_call(
         guild_id,
         channel_id,
         participants = count,
+        elapsed_seconds = request.elapsed_seconds,
         "load-test call started"
     );
     Ok(HttpResponse::Accepted().json(summary))
@@ -362,9 +375,6 @@ struct Planned {
     source: PathBuf,
 }
 
-/// The Ogg header pages (OpusHead, OpusTags) at the start of every source.
-const HEADER_PAGES: usize = 2;
-
 /// Audio per page of the sources; a file trails real time by up to one page
 /// while the next is being filled.
 const PAGE_MS: i64 = 500;
@@ -405,15 +415,17 @@ impl Writer {
         }
         let first = self.pages[self.next_page];
         let last = self.pages[end - 1];
-        let len = (last.offset + last.len - first.offset) as usize;
-        let mut buffer = vec![0_u8; len];
+        let len = last.offset + last.len - first.offset;
         let mut source = std::fs::File::open(&self.source)?;
         source.seek(SeekFrom::Start(first.offset))?;
-        source.read_exact(&mut buffer)?;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&self.dest)?
-            .write_all(&buffer)?;
+        let mut dest = std::fs::OpenOptions::new().append(true).open(&self.dest)?;
+        // A call that began hours ago appends hours of pages at once, so the
+        // copy streams instead of holding them all.
+        let copied = std::io::copy(&mut source.take(len), &mut dest)?;
+        if copied != len {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+        dest.flush()?;
         self.next_page = end;
         Ok(())
     }
@@ -573,7 +585,9 @@ async fn join(
         }
     };
 
-    let start_ms = Utc::now().timestamp_millis();
+    // When the participant joined: in the past for a call that began before
+    // it was started.
+    let start_ms = planned.joins_ms;
     let started = Utc
         .timestamp_millis_opt(start_ms)
         .single()
@@ -830,4 +844,68 @@ pub(super) async fn close_orphans(
     .await?;
     tx.commit().await?;
     Ok(closed)
+}
+
+#[cfg(test)]
+mod tests {
+    use ogg::PacketWriteEndInfo::{EndPage, NormalPacket};
+
+    use super::*;
+
+    /// A source of `packets` 20 ms packets in 500 ms pages.
+    fn source(packets: u64) -> Vec<u8> {
+        let mut writer = ogg::PacketWriter::new(Vec::new());
+        let mut head = b"OpusHead\x01\x02\0\0".to_vec();
+        head.extend_from_slice(&48_000u32.to_le_bytes());
+        head.extend_from_slice(&[0, 0, 0]);
+        writer.write_packet(head, 1, EndPage, 0).unwrap();
+        let tags = b"OpusTags\x06\0\0\0sakiot\0\0\0\0".to_vec();
+        writer.write_packet(tags, 1, EndPage, 0).unwrap();
+        for n in 1..=packets {
+            let end = if n % 25 == 0 { EndPage } else { NormalPacket };
+            let packet = vec![u8::try_from(n % 251).unwrap(); 30];
+            writer.write_packet(packet, 1, end, n * 960).unwrap();
+        }
+        writer.into_inner()
+    }
+
+    #[test]
+    fn a_call_that_began_earlier_writes_its_backlog_at_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = source(3_000);
+        let source_path = directory.path().join("source.ogg");
+        let dest = directory.path().join("recording.ogg");
+        std::fs::write(&source_path, &data).unwrap();
+        std::fs::write(&dest, b"").unwrap();
+        let pages = Arc::new(super::super::ogg::index(&data).unwrap());
+        let now_ms = 1_700_000_000_000;
+        // Joined 40 s ago.
+        let mut writer = Writer {
+            user_id: 1,
+            session_id: 1,
+            audio_file_id: 1,
+            start_ms: now_ms - 40_000,
+            pages: pages.clone(),
+            next_page: 0,
+            source: source_path,
+            dest: dest.clone(),
+        };
+
+        writer.advance(now_ms).unwrap();
+        // The headers and 80 pages of 500 ms.
+        assert_eq!(writer.next_page, HEADER_PAGES + 80);
+        assert_eq!(writer.written_ms(), 40_000);
+        let written = std::fs::read(&dest).unwrap();
+        let end = pages[HEADER_PAGES + 79];
+        assert_eq!(written, data[..(end.offset + end.len) as usize]);
+
+        // Then in real time.
+        writer.advance(now_ms + 1_000).unwrap();
+        assert_eq!(writer.written_ms(), 41_000);
+        let end = pages[HEADER_PAGES + 81];
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            data[..(end.offset + end.len) as usize]
+        );
+    }
 }

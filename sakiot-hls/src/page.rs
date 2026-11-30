@@ -99,8 +99,9 @@ impl PageHeader {
     }
 }
 
-/// The checksum of a whole page, computed as if its checksum field were zero.
-pub(crate) fn page_checksum(page: &[u8]) -> u32 {
+/// The checksum of a whole Ogg page, computed as if its checksum field (bytes
+/// 22 to 25) were zero: the value that field must hold.
+pub fn page_checksum(page: &[u8]) -> u32 {
     let (before, rest) = page.split_at(CHECKSUM.start.min(page.len()));
     let after = rest.get(CHECKSUM.len()..).unwrap_or_default();
     let crc = crc_update(0, before);

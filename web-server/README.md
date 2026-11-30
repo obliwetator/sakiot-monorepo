@@ -15,6 +15,28 @@ builds never do. Staging and previews share production's VPS, so run load
 tests against them only off-peak, when nobody is using the bot (see
 [production priority](../ops/README.md#production-priority)).
 
+### A long live recording, at once
+
+A simulated call (`POST /api/loadtest/live`) can start as if it began
+`elapsed_seconds` ago: its participants' files get everything recorded since
+then straight away, and grow in real time after. On the VPS, against staging's
+own port:
+
+```sh
+curl -X POST http://127.0.0.1:8901/api/loadtest/live \
+  -H "X-Dev-Login-Secret: $(sudo sed -n 's/^DEV_LOGIN_SECRET=//p' /etc/sakiot/staging.env)" \
+  -H 'Content-Type: application/json' \
+  -d '{"fixture": 1, "participants": 1, "join_spread_seconds": 0,
+       "elapsed_seconds": 7000, "duration_seconds": 7190}'
+```
+
+- The fixture guild must exist (`POST /api/loadtest/fixtures/1`, seeded in
+  the background).
+- The audio sources are 2 hours long, so a participant's part of the call
+  (`duration_seconds` less when they joined) stays under 7,200 s.
+- To listen, sign in as the participant the response names: `POST
+  /api/loadtest/login` with `{"user_id": "…"}` sets that member's cookies.
+
 ## OpenAPI
 
 The document is generated at compile time. With `SAKIOT_API_DOCS=true`, which
