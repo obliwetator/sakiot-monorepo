@@ -9,16 +9,12 @@
 		:root {
 			--bg-color: #f9fafb;
 			--text-color: #111827;
-			--accent-color: #3b82f6;
-			--accent-hover: #2563eb;
 		}
 
 		@media (prefers-color-scheme: dark) {
 			:root {
 				--bg-color: #111827;
 				--text-color: #f9fafb;
-				--accent-color: #60a5fa;
-				--accent-hover: #93c5fd;
 			}
 		}
 
@@ -44,22 +40,8 @@
 
 		p {
 			font-size: 1.25rem;
-			margin: 0 0 2rem 0;
+			margin: 0;
 			opacity: 0.8;
-		}
-
-		a {
-			color: var(--bg-color);
-			background-color: var(--accent-color);
-			text-decoration: none;
-			font-weight: 600;
-			padding: 0.75rem 1.5rem;
-			border-radius: 0.5rem;
-			transition: background-color 0.2s;
-		}
-
-		a:hover {
-			background-color: var(--accent-hover);
 		}
 	</style>
 </head>
@@ -67,7 +49,6 @@
 <body>
 	<h1>404</h1>
 	<p>Oops! The page you are looking for doesn't exist or has been moved.</p>
-
 </body>
 
 </html>

@@ -1,6 +1,5 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
-// Define a type for the slice state
 interface HasSilenceState {
 	value: boolean;
 	// Bumped whenever the silence-free file is (re)generated. Used as a
@@ -8,7 +7,6 @@ interface HasSilenceState {
 	version: number;
 }
 
-// Define the initial state using that type
 const initialState: HasSilenceState = {
 	value: false,
 	version: 0,
@@ -16,10 +14,8 @@ const initialState: HasSilenceState = {
 
 const hasSilence = createSlice({
 	name: "hasSilence",
-	// `createSlice` will infer the state type from the `initialState` argument
 	initialState,
 	reducers: {
-		// Use the PayloadAction type to declare the contents of `action.payload`
 		setHasSilence: (state, action: PayloadAction<boolean>) => {
 			state.value = action.payload;
 		},
