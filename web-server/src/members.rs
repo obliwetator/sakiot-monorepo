@@ -10,6 +10,14 @@ use crate::permissions::{GuildAccess, request_viewer, require_capability};
 
 type DisplayFromstr = As<DisplayFromStr>;
 
+/// Register guild role, member-search, and role-preview routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_guild_roles)
+        .service(get_role_members)
+        .service(get_role_view)
+        .service(search_guild_members);
+}
+
 /// A read-only transaction that sees one consistent snapshot, for a page
 /// built from several reads.
 async fn begin_snapshot(

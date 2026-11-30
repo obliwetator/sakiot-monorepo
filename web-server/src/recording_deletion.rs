@@ -27,6 +27,17 @@ pub use erasure::*;
 pub use restore::*;
 pub use worker::{RETENTION_GRACE_DAYS, enqueue_expired, purge_expired, spawn_worker};
 
+/// Register recording deletion, restoration, and speaker erasure routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(delete_recording)
+        .service(get_recording_deletion)
+        .service(request_session_erasure)
+        .service(request_clip_erasure)
+        .service(get_erasure)
+        .service(undo_erasure)
+        .service(restore_recording);
+}
+
 use files::*;
 use process::*;
 use worker::*;

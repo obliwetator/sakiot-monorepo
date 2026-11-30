@@ -3,68 +3,22 @@ use std::error::Error;
 use web_server::http_metrics::HttpMetrics;
 use web_server::telemetry::{init_stderr_logging, init_telemetry};
 
-use web_server::admin::bot_log::get_bot_log;
-use web_server::admin::cooldowns::{
-    delete_user_override, get_guild_cooldown, list_user_overrides, set_guild_cooldown,
-    set_user_override,
-};
-use web_server::admin::keep_allowances::{get_keep_allowances, put_keep_allowance};
-use web_server::admin::permission_rules::{
-    explain_access, get_permission_rules, put_permission_rule,
-};
-use web_server::admin::recording_policy::{get_recording_policy, put_recording_policy};
-use web_server::admin::voice_settings::{
-    delete_voice_settings, get_voice_settings, put_voice_settings,
-};
 use web_server::audio::{
-    LiveIndexes, SilenceJobContainer, WaveformProgressContainer, create_session_clip,
-    download_audio, download_session, generate_session_channel_mix, get_audio,
-    get_clip_waveform_data, get_current_month_permission, get_live_stems, get_recording_events,
-    get_session_channel_mix, get_session_channel_mix_media, get_session_events,
-    get_session_listing_entry, get_session_manifest, get_session_segment, get_session_silence_free,
-    get_session_silence_free_waveform, get_session_silence_removal_status, get_session_waveform,
-    get_waveform_data, live_playlist, live_segment, live_state,
-    rebuild_session_silence_free_waveform, rebuild_session_waveform, remove_session_silence,
-    remove_silence, session_live_playlist, session_live_segment, spawn_cache_reaper,
+    LiveIndexes, SilenceJobContainer, WaveformProgressContainer, spawn_cache_reaper,
 };
-#[cfg(feature = "dev-login")]
-use web_server::auth::dev_login;
-use web_server::auth::{
-    AccessKeys, AuthMiddleware, discord_login, end_all_sessions, end_session, list_sessions,
-    logout, oauth_start, refresh_jwt,
-};
-use web_server::clip_editor::{compose_clip, compose_clip_status};
-use web_server::clips::{create_clip, delete, get_clip, get_clips, play_clip, rename_clip};
+use web_server::auth::{AccessKeys, AuthMiddleware};
 use web_server::config::Config;
 use web_server::errors::api_not_found;
-use web_server::fbi_agent_registry::{
-    AgentGrpcRegistry, get_agent_grpc_endpoints, register_agent_grpc_endpoints,
-};
-use web_server::health::{HealthState, healthz, livez, readyz, spawn_monitor};
-use web_server::keeping::{
-    get_kept_recordings, get_removed_recordings, keep_recording, release_recording,
-    release_recording_for_everyone,
-};
+use web_server::fbi_agent_registry::AgentGrpcRegistry;
+use web_server::health::{HealthState, spawn_monitor};
 use web_server::media_archive::{
     MediaArchive, run_media_command, spawn_archive_worker, spawn_local_cleanup,
 };
-use web_server::media_jobs::{
-    get_media_job, get_media_job_result, spawn_worker as spawn_media_worker,
-};
-use web_server::members::{get_guild_roles, get_role_members, get_role_view, search_guild_members};
-use web_server::operators::{get_operator_guilds, put_guild_limits, run_operators_command};
-use web_server::presence::get_voice_presence;
-use web_server::realtime::{Hub, realtime_socket};
-use web_server::recording_deletion::{
-    DeletionPolicy, delete_recording, get_erasure, get_recording_deletion, request_clip_erasure,
-    request_session_erasure, restore_recording, spawn_worker as spawn_deletion_worker,
-    undo_erasure,
-};
-use web_server::recording_opt_out::{get_recording_opt_out, put_recording_opt_out};
-use web_server::recording_privacy::{get_recording_privacy, put_recording_privacy};
+use web_server::media_jobs::spawn_worker as spawn_media_worker;
+use web_server::operators::run_operators_command;
+use web_server::realtime::Hub;
+use web_server::recording_deletion::{DeletionPolicy, spawn_worker as spawn_deletion_worker};
 use web_server::security_headers::SecurityHeaders;
-use web_server::stamps::get_stamps;
-use web_server::user::{get_current_user, get_current_user_guilds};
 
 use std::collections::HashMap;
 use tokio::sync::RwLock;
@@ -248,103 +202,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let api_scope = web::scope("/api")
             .wrap(AuthMiddleware)
             .default_service(web::route().to(api_not_found))
-            .service(discord_login)
-            .service(oauth_start);
-        #[cfg(feature = "dev-login")]
-        let api_scope = api_scope.service(dev_login);
-        let api_scope = api_scope
-            .service(refresh_jwt)
-            .service(logout)
-            .service(list_sessions)
-            .service(end_all_sessions)
-            .service(end_session)
-            .service(get_current_user)
-            .service(get_current_user_guilds)
-            .service(get_media_job)
-            .service(get_media_job_result)
-            .service(get_live_stems)
-            .service(get_session_listing_entry)
-            .service(get_current_month_permission)
-            .service(remove_silence)
-            .service(delete)
-            .service(get_clips)
-            .service(compose_clip)
-            .service(compose_clip_status)
-            .service(get_clip_waveform_data)
-            .service(rename_clip)
-            .service(get_clip)
-            .service(get_stamps)
-            .service(play_clip)
-            .service(create_clip)
-            .service(get_session_manifest)
-            .service(get_session_events)
-            .service(get_session_channel_mix)
-            .service(generate_session_channel_mix)
-            .service(get_session_channel_mix_media)
-            .service(get_session_waveform)
-            .service(rebuild_session_waveform)
-            .service(download_session)
-            .service(create_session_clip)
-            .service(get_session_silence_removal_status)
-            .service(remove_session_silence)
-            .service(get_session_silence_free)
-            .service(get_session_silence_free_waveform)
-            .service(rebuild_session_silence_free_waveform)
-            .service(session_live_playlist)
-            .service(session_live_segment)
-            .service(get_session_segment)
-            // Live HLS routes — register before get_audio to avoid pattern fallback churn.
-            .service(live_playlist)
-            .service(live_state)
-            .service(live_segment)
-            .service(get_audio)
-            .service(get_recording_events)
-            .service(get_waveform_data)
-            .service(download_audio)
-            .service(get_guild_cooldown)
-            .service(set_guild_cooldown)
-            .service(list_user_overrides)
-            .service(set_user_override)
-            .service(delete_user_override)
-            .service(get_guild_roles)
-            .service(get_role_members)
-            .service(get_role_view)
-            .service(search_guild_members)
-            .service(get_voice_presence);
-        let api_scope = api_scope
-            .service(get_voice_settings)
-            .service(put_voice_settings)
-            .service(delete_voice_settings)
-            .service(get_recording_policy)
-            .service(put_recording_policy)
-            .service(get_permission_rules)
-            .service(put_permission_rule)
-            .service(explain_access)
-            .service(get_bot_log)
-            .service(get_keep_allowances)
-            .service(put_keep_allowance)
-            .service(get_operator_guilds)
-            .service(put_guild_limits);
+            .configure(web_server::auth::configure)
+            .configure(web_server::user::configure)
+            .configure(web_server::media_jobs::configure)
+            .configure(web_server::clip_editor::configure)
+            .configure(web_server::clips::configure)
+            .configure(web_server::stamps::configure)
+            .configure(web_server::audio::configure)
+            .configure(web_server::members::configure)
+            .configure(web_server::presence::configure)
+            .configure(web_server::admin::configure)
+            .configure(web_server::operators::configure)
+            .configure(web_server::recording_deletion::configure)
+            .configure(web_server::keeping::configure)
+            .configure(web_server::recording_opt_out::configure)
+            .configure(web_server::recording_privacy::configure)
+            .configure(web_server::realtime::configure);
         #[cfg(feature = "loadtest")]
         let api_scope = api_scope.service(web_server::loadtest::scope(loadtest_state.clone()));
-        let api_scope = api_scope
-            .service(delete_recording)
-            .service(get_recording_deletion)
-            .service(request_session_erasure)
-            .service(request_clip_erasure)
-            .service(get_erasure)
-            .service(undo_erasure)
-            .service(restore_recording)
-            .service(get_kept_recordings)
-            .service(get_removed_recordings)
-            .service(keep_recording)
-            .service(release_recording)
-            .service(release_recording_for_everyone)
-            .service(get_recording_opt_out)
-            .service(put_recording_opt_out)
-            .service(get_recording_privacy)
-            .service(put_recording_privacy)
-            .service(realtime_socket);
 
         let (json_config, path_config, query_config) = web_server::errors::extractor_configs();
         App::new()
@@ -363,12 +238,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .app_data(cfg_data.clone())
             .app_data(health_data.clone())
             .app_data(realtime_hub.clone())
-            .service(livez)
-            .service(readyz)
-            .service(healthz)
+            .configure(web_server::health::configure)
             .service(api_scope)
-            .service(register_agent_grpc_endpoints)
-            .service(get_agent_grpc_endpoints)
+            .configure(web_server::fbi_agent_registry::configure)
             .configure(|service_config| {
                 if api_docs {
                     web_server::openapi::configure(service_config);

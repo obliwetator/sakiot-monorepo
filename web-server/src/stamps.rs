@@ -10,6 +10,11 @@ use crate::permissions::{AsRoleQuery, GuildAccess};
 
 type DisplayFromstr = As<DisplayFromStr>;
 
+/// Register guild stamp listing routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_stamps);
+}
+
 #[derive(Serialize, Debug, utoipa::ToSchema)]
 pub struct StampInfo {
     id: i64,

@@ -10,6 +10,15 @@
 
 use std::collections::HashMap;
 
+/// Register recording keeping and removed-recordings routes.
+pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
+    cfg.service(get_kept_recordings)
+        .service(get_removed_recordings)
+        .service(keep_recording)
+        .service(release_recording)
+        .service(release_recording_for_everyone);
+}
+
 use actix_web::{HttpResponse, delete, get, put, web};
 use sakiot_permissions::Capabilities;
 use serde::{Deserialize, Serialize};

@@ -51,6 +51,11 @@ pub use handlers::*;
 pub use queue::RENDERER_VERSION;
 pub use worker::{run_compose_worker_command, spawn_compose_worker};
 
+/// Register clip-editor composition routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(compose_clip).service(compose_clip_status);
+}
+
 use jobs::*;
 use render::*;
 use repository::*;

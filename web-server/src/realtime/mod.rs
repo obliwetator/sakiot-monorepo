@@ -18,6 +18,11 @@ pub use hub::{Connection, ConnectionStates, Hub};
 pub use listener::spawn as spawn_listener;
 pub use socket::{origin_allowed, realtime_socket};
 
+/// Register the realtime WebSocket route.
+pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
+    cfg.service(realtime_socket);
+}
+
 /// Reports the open realtime connections on every export: their total, and
 /// how many are in each subscription state (`subscribed`, `refused`,
 /// `unscoped`). The two are separate metrics because Prometheus rejects one

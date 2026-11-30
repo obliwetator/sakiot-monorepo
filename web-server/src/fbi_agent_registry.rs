@@ -19,6 +19,12 @@ pub struct AgentGrpcRegistry {
     secret: Option<Arc<str>>,
 }
 
+/// Register internal agent gRPC endpoint registry routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(register_agent_grpc_endpoints)
+        .service(get_agent_grpc_endpoints);
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentGrpcState {
     pub active: String,

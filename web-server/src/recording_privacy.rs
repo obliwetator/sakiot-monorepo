@@ -10,6 +10,12 @@ use actix_web::{
     HttpResponse, get, put,
     web::{self, ReqData},
 };
+
+/// Register self-service listening-consent routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_recording_privacy)
+        .service(put_recording_privacy);
+}
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Postgres};
 

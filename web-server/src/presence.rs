@@ -10,6 +10,11 @@ use serde_with::{As, DisplayFromStr};
 use sqlx::{Pool, Postgres};
 
 use crate::auth::{Access, Token};
+
+/// Register guild voice-presence routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_voice_presence);
+}
 use crate::errors::AppError;
 use crate::permissions::{AsRoleQuery, GuildAccess, Viewer};
 

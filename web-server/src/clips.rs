@@ -28,6 +28,16 @@ pub(crate) fn normalized_clip_name(name: &str) -> Option<&str> {
     (!name.is_empty() && name.chars().count() <= 255).then_some(name)
 }
 
+/// Register clip CRUD and voice-playback routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(delete)
+        .service(get_clips)
+        .service(rename_clip)
+        .service(get_clip)
+        .service(play_clip)
+        .service(create_clip);
+}
+
 #[derive(Serialize, Debug, utoipa::ToSchema)]
 pub struct ClipInfo {
     clip_id: String,

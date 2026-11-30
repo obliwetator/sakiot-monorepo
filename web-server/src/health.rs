@@ -21,6 +21,11 @@ pub struct HealthState {
     pub archive_enabled: bool,
 }
 
+/// Register liveness, readiness, and aggregate health probe routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(livez).service(readyz).service(healthz);
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct QueueHealth {
     pub media_queued: i64,

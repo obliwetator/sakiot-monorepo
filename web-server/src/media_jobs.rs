@@ -10,6 +10,11 @@ use std::time::Duration;
 
 use actix_files::NamedFile;
 use actix_web::{HttpRequest, HttpResponse, get, web};
+
+/// Register durable media job status and result routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_media_job).service(get_media_job_result);
+}
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Postgres};
 

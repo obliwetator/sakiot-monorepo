@@ -14,3 +14,15 @@ pub use handlers::{
 };
 pub use jwt::{Access, AccessKeys, AuthKind, Refresh, Token};
 pub use middleware::AuthMiddleware;
+
+/// Register authentication and session-management routes.
+pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
+    cfg.service(discord_login).service(oauth_start);
+    #[cfg(feature = "dev-login")]
+    cfg.service(dev_login);
+    cfg.service(refresh_jwt)
+        .service(logout)
+        .service(list_sessions)
+        .service(end_all_sessions)
+        .service(end_session);
+}

@@ -10,6 +10,11 @@ use actix_web::{HttpResponse, get, put, web};
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Postgres, postgres::PgPoolOptions};
 
+/// Register bot-operator guild-limit routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_operator_guilds).service(put_guild_limits);
+}
+
 use crate::admin::keep_allowances::MAX_KEPT;
 use crate::auth::{Access, Token};
 use crate::errors::AppError;

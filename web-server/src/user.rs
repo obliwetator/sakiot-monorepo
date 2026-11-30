@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_with::{As, DisplayFromStr};
 use sqlx::{Pool, Postgres};
 
+/// Register current-user profile and guild-list routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_current_user)
+        .service(get_current_user_guilds);
+}
+
 pub type DisplayFromstr = As<DisplayFromStr>;
 
 #[derive(Debug, Serialize, Deserialize)]

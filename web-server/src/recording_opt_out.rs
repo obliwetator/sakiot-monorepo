@@ -11,6 +11,12 @@ use actix_web::{
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Postgres};
 
+/// Register self-service recording opt-out routes.
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(get_recording_opt_out)
+        .service(put_recording_opt_out);
+}
+
 use crate::auth::{Access, Token};
 use crate::errors::AppError;
 
