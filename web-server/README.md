@@ -27,15 +27,22 @@ curl -X POST http://127.0.0.1:8901/api/loadtest/live \
   -H "X-Dev-Login-Secret: $(sudo sed -n 's/^DEV_LOGIN_SECRET=//p' /etc/sakiot/staging.env)" \
   -H 'Content-Type: application/json' \
   -d '{"fixture": 1, "participants": 1, "join_spread_seconds": 0,
-       "elapsed_seconds": 7000, "duration_seconds": 7190}'
+       "elapsed_seconds": 5400, "duration_seconds": 7190}'
 ```
+
+That one is an hour and a half long when it starts, and stays live for the
+half hour it has left. `GET /api/loadtest/live` lists running calls with each
+participant's user and recording session once they have joined, a moment
+after the start.
 
 - The fixture guild must exist (`POST /api/loadtest/fixtures/1`, seeded in
   the background).
 - The audio sources are 2 hours long, so a participant's part of the call
   (`duration_seconds` less when they joined) stays under 7,200 s.
-- To listen, sign in as the participant the response names: `POST
-  /api/loadtest/login` with `{"user_id": "…"}` sets that member's cookies.
+- To listen, sign in as that participant: `POST /api/loadtest/login` with
+  `{"user_id": "…"}` and the same header sets that member's cookies. From a
+  browser, send it from a private window: a signed-in tab's request also needs
+  its CSRF token.
 
 ## OpenAPI
 
