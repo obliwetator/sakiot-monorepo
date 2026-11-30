@@ -387,7 +387,7 @@ async fn cleanup_once(
     let roots = sakiot_paths::DataRoots::from_env();
     collect_file_cache(&roots.no_silence, &mut cached, &mut total).await?;
     collect_file_cache(&roots.waveforms, &mut cached, &mut total).await?;
-    collect_hls_cache(&roots.recordings, &mut cached, &mut total).await?;
+    collect_mix_cache(&roots.recordings, &mut cached, &mut total).await?;
 
     let (cap_removed, remaining) = enforce_cache_cap(cached, total, max_bytes).await?;
     removed = removed.saturating_add(cap_removed);
@@ -407,7 +407,7 @@ async fn cache_bytes(pool: &Pool<Postgres>) -> Result<u64, crate::errors::AppErr
     let roots = sakiot_paths::DataRoots::from_env();
     collect_file_cache(&roots.no_silence, &mut entries, &mut total).await?;
     collect_file_cache(&roots.waveforms, &mut entries, &mut total).await?;
-    collect_hls_cache(&roots.recordings, &mut entries, &mut total).await?;
+    collect_mix_cache(&roots.recordings, &mut entries, &mut total).await?;
     Ok(total)
 }
 
@@ -459,7 +459,7 @@ async fn collect_file_cache(
     Ok(())
 }
 
-async fn collect_hls_cache(
+async fn collect_mix_cache(
     root: &Path,
     entries: &mut Vec<CacheEntry>,
     total: &mut u64,
@@ -477,7 +477,7 @@ async fn collect_hls_cache(
             }
             let name = child.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("hls-") || name.starts_with("mix-") {
+            if name.starts_with("mix-") {
                 let metadata = child.metadata().await?;
                 let bytes = directory_bytes(&child.path()).await?;
                 *total = total.saturating_add(bytes);
@@ -528,7 +528,7 @@ async fn cache_directory_activity_ms(path: &Path, fallback_ms: i64) -> i64 {
         .ok()
         .map(|metadata| modified_ms(&metadata))
         .unwrap_or(fallback_ms);
-    let marker_ms = tokio::fs::metadata(path.join(crate::audio::live::CACHE_ACCESS_MARKER))
+    let marker_ms = tokio::fs::metadata(path.join(crate::audio::sessions::CACHE_ACCESS_MARKER))
         .await
         .ok()
         .map(|metadata| modified_ms(&metadata))
@@ -551,10 +551,9 @@ async fn remove_cache_entry(entry: &CacheEntry) -> Result<bool, crate::errors::A
     }
 }
 
-/// Directory entries (`hls-*`/`mix-*`) modified within this window are left
-/// alone by the cap eviction: a live pipeline rewrites its directory every few
-/// seconds while a player may be reading it, and deleting it mid-stream would
-/// corrupt the playback. The dedicated HLS reaper removes truly stale dirs.
+/// Mix directories (`mix-*`) used within this window are left alone by the
+/// cap eviction: a player may be reading the mix, and deleting it mid-stream
+/// would break the playback. The cache reaper removes truly stale dirs.
 /// So are peaks files: the recorder appends a live recording's peaks every
 /// 500 ms, and an evicted one would leave it without a waveform until it ends.
 const CACHE_DIR_EVICTION_MIN_AGE_MS: i64 = 60 * 60 * 1000;
@@ -708,13 +707,13 @@ mod tests {
         use std::fs::FileTimes;
 
         let directory = tempfile::tempdir()?;
-        let live = directory.path().join("hls-live");
-        let stale = directory.path().join("hls-stale");
+        let live = directory.path().join("mix-live");
+        let stale = directory.path().join("mix-stale");
         tokio::fs::create_dir_all(&live).await?;
         tokio::fs::create_dir_all(&stale).await?;
-        tokio::fs::write(live.join("seg.m4s"), b"123").await?;
-        tokio::fs::write(stale.join("seg.m4s"), b"456").await?;
-        let live_marker = live.join(crate::audio::live::CACHE_ACCESS_MARKER);
+        tokio::fs::write(live.join("combined.ogg"), b"123").await?;
+        tokio::fs::write(stale.join("combined.ogg"), b"456").await?;
+        let live_marker = live.join(crate::audio::sessions::CACHE_ACCESS_MARKER);
         tokio::fs::write(&live_marker, b"old access").await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
         let old_time = std::time::SystemTime::now()

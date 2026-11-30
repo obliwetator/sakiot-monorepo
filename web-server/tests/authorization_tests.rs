@@ -23,7 +23,7 @@ use web_server::admin::voice_settings::{
     delete_voice_settings, get_voice_settings, put_voice_settings,
 };
 use web_server::audio::{
-    LiveContainer, SilenceJobContainer, WaveformProgressContainer, create_session_clip,
+    LiveIndexes, SilenceJobContainer, WaveformProgressContainer, create_session_clip,
     download_audio, download_session, generate_session_channel_mix, get_audio,
     get_clip_waveform_data, get_current_month_permission, get_live_stems, get_recording_events,
     get_session_channel_mix, get_session_channel_mix_media, get_session_events,
@@ -189,7 +189,7 @@ async fn one_inaccessible_fragment_denies_every_session_endpoint(
             .app_data(web::Data::new(WaveformProgressContainer(RwLock::new(
                 HashMap::new(),
             ))))
-            .app_data(web::Data::new(LiveContainer::default()))
+            .app_data(web::Data::new(LiveIndexes::default()))
             .app_data(web::Data::new(SilenceJobContainer::default()))
             .service(
                 web::scope("/api")
@@ -314,7 +314,7 @@ async fn traversal_file_names_are_rejected_by_every_audio_handler(
             .app_data(web::Data::new(WaveformProgressContainer(RwLock::new(
                 HashMap::new(),
             ))))
-            .app_data(web::Data::new(LiveContainer::default()))
+            .app_data(web::Data::new(LiveIndexes::default()))
             .app_data(web::Data::new(SilenceJobContainer::default()))
             .service(
                 web::scope("/api")
@@ -2990,7 +2990,7 @@ async fn forbidden_cross_guild_requests_are_rejected(
             .app_data(web::Data::new(WaveformProgressContainer(RwLock::new(
                 HashMap::new(),
             ))))
-            .app_data(web::Data::new(LiveContainer::default()))
+            .app_data(web::Data::new(LiveIndexes::default()))
             .service(
                 web::scope("/api")
                     .wrap(AuthMiddleware)

@@ -1,6 +1,5 @@
 use super::{
     SessionAccess, composition_progress_percent, session_silence_free_path, timeline_end_ms,
-    validate_segment_name,
 };
 
 fn access(state: &str) -> SessionAccess {
@@ -30,13 +29,6 @@ fn silence_free_cache_identity_uses_the_finalized_session_timestamps() {
         Some("1-1000-9000.ogg")
     );
     assert!(session_silence_free_path(&access("active")).is_err());
-}
-
-#[test]
-fn hls_segment_validation_blocks_traversal_and_reserved_routes() {
-    assert!(validate_segment_name("seg_00001.m4s").is_ok());
-    assert!(validate_segment_name("../secret").is_err());
-    assert!(validate_segment_name("playlist.m3u8").is_err());
 }
 
 #[test]

@@ -15,9 +15,11 @@ path = "src/main.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
-# No HTTP/2 or response compression: nginx terminates both and talks HTTP/1.1
-# to the server, and leaving them out drops h2 and the compression codecs.
+# No HTTP/2: nginx terminates it and talks HTTP/1.1 to the server. Gzip only,
+# for live HLS playlists (`audio/live.rs`), which neither nginx nor Cloudflare
+# compresses by default and which list every segment of a recording.
 actix-web = { version = "4", default-features = false, features = [
+	"compress-gzip",
 	"cookies",
 	"macros",
 	"unicode",
@@ -59,6 +61,7 @@ base64 = { version = "0.22.1", features = ["alloc"] }
 bytes = "1.11.1"
 dotenvy = "0.15.7"
 uuid = { version = "1.23.0", features = ["v4", "fast-rng"] }
+sakiot-hls = { path = "../sakiot-hls" }
 sakiot-paths = { path = "../sakiot-paths" }
 sakiot-peaks = { path = "../sakiot-peaks" }
 sakiot-permissions = { path = "../sakiot-permissions" }

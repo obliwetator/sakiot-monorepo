@@ -13,7 +13,7 @@ is the map that sits above them.
 | `web-server` | Rust service | HTTP API, authentication, media rendering and serving, gRPC client to the agent. |
 | `sakiot-stage` | React SPA | The user interface. Talks only to `web-server`'s HTTP API. |
 | `sakiot-db` | Migrations | Sole owner of the PostgreSQL schema. Neither service migrates at startup. |
-| `sakiot-hls` | Rust crate | HLS from an Ogg/Opus file that may still be growing: a page index, the playlist and fMP4 segments, with no I/O of its own. `web-server`'s live audio does not use it yet: it still remuxes with ffmpeg. |
+| `sakiot-hls` | Rust crate | HLS from an Ogg/Opus file that may still be growing: a page index, the playlist and fMP4 segments, with no I/O of its own. `web-server` serves live recordings with it. |
 | `sakiot-paths` | Rust crate | The filesystem and URL layout, shared so both services agree on where media lives. |
 | `sakiot-peaks` | Rust crate | The waveform peaks format. `fbi-agent` writes peaks while recording; `web-server` reads them, and decodes audio that has none. |
 | `sakiot-permissions` | Rust crate | The permission evaluator: guild facts in, capabilities out, with no I/O. Used by `web-server` and `fbi-agent`. |
@@ -118,12 +118,15 @@ same paths from the same crate rather than reading them from the database.
   recordings private); the rest are left out, and such a mix is
   cached apart, keyed by the recordings it leaves out. Removed sessions never
   contribute.
-- **Live** — a recording still in progress, muxed to HLS while it grows
-  (`audio/live.rs`). The first request, and the first after a minute without
-  listeners, muxes it again from its start, hundreds of times faster than
-  real time, so for a while the playlist ends far behind the recording. The
-  player waits for it to reach a seek past that end; once the playlist has
-  caught up, its end is the live edge.
+- **Live** — a recording still in progress, served as HLS straight from the
+  Ogg/Opus file the recorder is writing (`audio/live.rs`, `sakiot-hls`). An
+  index of the file's pages, kept in memory while anyone listens and updated
+  on each request, gives the playlist; `init.mp4` and each 2 s segment are
+  built on request by copying Opus packets into fMP4, with no ffmpeg and
+  nothing written to disk. The first playlist covers the whole recording, and
+  its end trails the recording by about 2.5 s. Players refresh it with delta
+  updates (`_HLS_skip=YES`), which list only the last 24 s; a full playlist
+  is gzipped.
 
 Waveforms are drawn from peaks files (`sakiot-peaks`), so the client draws a
 waveform without downloading the audio and the server serves one without
@@ -141,7 +144,7 @@ recorder writing them. A live recording is never decoded, because the snapshot
 would stop short of the audio. Peaks files are local cache in `waveform_data/`,
 never archived. They go when 30 days pass without a write, or when the archive's
 cache cap removes them, and are then decoded again from the audio. The cap spares a
-peaks file written in the last hour, as it spares a live HLS directory.
+peaks file written in the last hour, as it spares a mix read in the last hour.
 
 ## Clip editing and the DSP parity story
 

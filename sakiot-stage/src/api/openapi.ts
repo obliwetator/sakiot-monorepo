@@ -4583,7 +4583,13 @@ export interface operations {
 	};
 	live_playlist: {
 		parameters: {
-			query?: never;
+			query?: {
+				/**
+				 * @description `YES` asks for a delta update, which lists only the last 24 seconds
+				 *     of a live playlist.
+				 */
+				_HLS_skip?: string | null;
+			};
 			header?: never;
 			path: {
 				/** @description Discord guild id */
@@ -4601,13 +4607,22 @@ export interface operations {
 		};
 		requestBody?: never;
 		responses: {
-			/** @description HLS playlist for the live recording; live and empty until its first audio is written */
+			/** @description HLS playlist of the recording so far, built from its file; live and empty until its first audio is written, and ended once it is complete */
 			200: {
 				headers: {
 					[name: string]: unknown;
 				};
 				content: {
 					"application/vnd.apple.mpegurl": unknown;
+				};
+			};
+			/** @description Invalid stem, or the recording is not Opus */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
 				};
 			};
 			/** @description Missing or invalid access token */
@@ -4619,7 +4634,16 @@ export interface operations {
 					"application/json": components["schemas"]["ApiError"];
 				};
 			};
-			/** @description Live recording not found */
+			/** @description Missing channel permission */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
+				};
+			};
+			/** @description The recording's file is not on this server */
 			404: {
 				headers: {
 					[name: string]: unknown;
@@ -4721,20 +4745,29 @@ export interface operations {
 				month: number;
 				/** @description Recording file stem */
 				stem: string;
-				/** @description HLS segment name */
+				/** @description `init.mp4`, or a media segment `seg_{n}.m4s` the playlist lists */
 				seg: string;
 			};
 			cookie?: never;
 		};
 		requestBody?: never;
 		responses: {
-			/** @description HLS media segment */
+			/** @description fMP4 initialization or media segment, built from the recording's file */
 			200: {
 				headers: {
 					[name: string]: unknown;
 				};
 				content: {
-					"video/mp2t": unknown;
+					"audio/mp4": unknown;
+				};
+			};
+			/** @description Invalid stem or segment name, or the recording is not Opus */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
 				};
 			};
 			/** @description Missing or invalid access token */
@@ -4746,7 +4779,16 @@ export interface operations {
 					"application/json": components["schemas"]["ApiError"];
 				};
 			};
-			/** @description Segment not found */
+			/** @description Missing channel permission */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
+				};
+			};
+			/** @description The playlist does not list that segment, or the recording's file is not on this server */
 			404: {
 				headers: {
 					[name: string]: unknown;
@@ -4755,7 +4797,7 @@ export interface operations {
 					"application/json": components["schemas"]["ApiError"];
 				};
 			};
-			/** @description Server error */
+			/** @description Server error, such as a damaged page in the recording */
 			500: {
 				headers: {
 					[name: string]: unknown;
@@ -5263,7 +5305,13 @@ export interface operations {
 	};
 	session_live_playlist: {
 		parameters: {
-			query?: never;
+			query?: {
+				/**
+				 * @description `YES` asks for a delta update, which lists only the last 24 seconds
+				 *     of a live playlist.
+				 */
+				_HLS_skip?: string | null;
+			};
 			header?: never;
 			path: {
 				/** @description Logical recording session id */
@@ -5275,13 +5323,22 @@ export interface operations {
 		};
 		requestBody?: never;
 		responses: {
-			/** @description HLS playlist for the live fragment; live and empty until its first audio is written */
+			/** @description HLS playlist of the fragment so far, built from its file; live and empty until its first audio is written, and ended once it is complete */
 			200: {
 				headers: {
 					[name: string]: unknown;
 				};
 				content: {
 					"application/vnd.apple.mpegurl": unknown;
+				};
+			};
+			/** @description The fragment is not Opus */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
 				};
 			};
 			/** @description Missing or invalid access token */
@@ -5293,7 +5350,16 @@ export interface operations {
 					"application/json": components["schemas"]["ApiError"];
 				};
 			};
-			/** @description Fragment not found */
+			/** @description One or more audible channels inaccessible */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
+				};
+			};
+			/** @description Fragment not found, or its file is not on this server */
 			404: {
 				headers: {
 					[name: string]: unknown;
@@ -5322,20 +5388,29 @@ export interface operations {
 				recording_session_id: number;
 				/** @description Audio fragment id */
 				audio_file_id: number;
-				/** @description HLS segment name */
+				/** @description `init.mp4`, or a media segment `seg_{n}.m4s` the playlist lists */
 				segment: string;
 			};
 			cookie?: never;
 		};
 		requestBody?: never;
 		responses: {
-			/** @description HLS media segment */
+			/** @description fMP4 initialization or media segment, built from the fragment's file */
 			200: {
 				headers: {
 					[name: string]: unknown;
 				};
 				content: {
-					"video/mp2t": unknown;
+					"audio/mp4": unknown;
+				};
+			};
+			/** @description Invalid segment name, or the fragment is not Opus */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
 				};
 			};
 			/** @description Missing or invalid access token */
@@ -5347,7 +5422,16 @@ export interface operations {
 					"application/json": components["schemas"]["ApiError"];
 				};
 			};
-			/** @description Segment not found */
+			/** @description One or more audible channels inaccessible */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					"application/json": components["schemas"]["ApiError"];
+				};
+			};
+			/** @description The playlist does not list that segment, or the fragment or its file is not found */
 			404: {
 				headers: {
 					[name: string]: unknown;
@@ -5356,7 +5440,7 @@ export interface operations {
 					"application/json": components["schemas"]["ApiError"];
 				};
 			};
-			/** @description Server error */
+			/** @description Server error, such as a damaged page in the recording */
 			500: {
 				headers: {
 					[name: string]: unknown;

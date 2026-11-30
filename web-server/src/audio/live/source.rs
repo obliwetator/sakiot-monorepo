@@ -1,7 +1,12 @@
-//! A recording's source file and database state, and whether it has audio
-//! to stream yet.
+//! Where a recording's file is, and whether the recording is live.
 
-use super::*;
+use std::path::PathBuf;
+
+use sakiot_paths::RecordingKey;
+use sqlx::{Pool, Postgres};
+
+use crate::audio::paths::recording_path;
+use crate::errors::AppError;
 
 pub(super) async fn source_path(k: &RecordingKey) -> Option<PathBuf> {
     let recording_root = recording_path();
@@ -23,33 +28,11 @@ pub(super) async fn source_path(k: &RecordingKey) -> Option<PathBuf> {
     }
 }
 
-/// Probe the audio codec of `src`. Returns the lowercase codec name
-/// (e.g. "opus", "vorbis"). On any ffprobe failure returns Err.
-pub(super) async fn probe_codec(src: &Path) -> Result<String, AppError> {
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(src)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .map_err(AppError::IoError)?;
-    if !out.status.success() {
-        return Err(AppError::FfmpegError("ffprobe failed".into()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .to_ascii_lowercase())
+pub(super) struct DbRecordingState {
+    pub start_ts: Option<i64>,
+    pub end_ts: Option<i64>,
+    /// Still being recorded: no end yet, not reaped, and its recorder alive.
+    pub live: bool,
 }
 
 pub(super) async fn db_state(
@@ -81,48 +64,4 @@ pub(super) async fn db_state(
             end_ts: None,
             live: false,
         }))
-}
-
-/// The Ogg header pages (OpusHead, OpusTags) and the first audio page.
-pub(super) const FIRST_AUDIBLE_PAGES: usize = 3;
-/// Enough of a file's start for the header pages and a first audio page of
-/// 25 packets at Opus's largest packet size.
-const FIRST_PAGES_MAX_BYTES: u64 = 64 * 1024;
-
-/// Complete Ogg pages at the start of `head`, counting up to `want`.
-pub(super) fn complete_ogg_pages(head: &[u8], want: usize) -> usize {
-    let mut offset = 0;
-    let mut pages = 0;
-    while pages < want {
-        let Some(header) = head.get(offset..offset + 27) else {
-            break;
-        };
-        if &header[..4] != b"OggS" {
-            break;
-        }
-        let segments = usize::from(header[26]);
-        let Some(lacing) = head.get(offset + 27..offset + 27 + segments) else {
-            break;
-        };
-        let length = 27 + segments + lacing.iter().map(|&size| usize::from(size)).sum::<usize>();
-        if offset + length > head.len() {
-            break;
-        }
-        offset += length;
-        pages += 1;
-    }
-    pages
-}
-
-/// Whether a recording's file holds its first audio page yet. The agent
-/// creates the file empty and flushes the Ogg headers together with the
-/// first audio page, 25 packets (500 ms) later, while the recording's row
-/// already says it is live; ffprobe cannot read the file before that.
-pub(super) async fn has_first_audio_page(src: &Path) -> std::io::Result<bool> {
-    let file = tokio::fs::File::open(src).await?;
-    let mut head = Vec::new();
-    file.take(FIRST_PAGES_MAX_BYTES)
-        .read_to_end(&mut head)
-        .await?;
-    Ok(complete_ogg_pages(&head, FIRST_AUDIBLE_PAGES) == FIRST_AUDIBLE_PAGES)
 }

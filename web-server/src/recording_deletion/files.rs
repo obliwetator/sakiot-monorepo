@@ -74,7 +74,6 @@ pub(super) async fn purge_fragment(
         remove_file_if_exists(&roots.peaks_path(stem)).await?;
         purge_cached_variants(&roots.waveforms, &format!("{stem}."), &[".tmp.peaks"]).await?;
     }
-    remove_dir_if_exists(&key.live_dir(&roots.recordings_str())).await?;
     Ok(())
 }
 

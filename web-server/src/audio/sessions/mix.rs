@@ -22,7 +22,6 @@ use crate::errors::AppError;
 use crate::media_jobs::JobAttempt;
 use crate::server_timing::measure;
 
-use super::super::live::mark_cache_access;
 use super::{AudioFragment, SessionAccess, authorize_session, fragment_path, load_fragments};
 
 mod cache;
@@ -31,9 +30,10 @@ mod plan;
 mod render;
 mod tracks;
 
+pub(crate) use cache::CACHE_ACCESS_MARKER;
 use cache::{
     anchor_wait_reason, cache_has_current_source, canonical_generation_settings,
-    default_generation_settings, mix_cache_dir, mix_fingerprint, mix_response,
+    default_generation_settings, mark_cache_access, mix_cache_dir, mix_fingerprint, mix_response,
     mix_source_fingerprint,
 };
 use occupancy::{MixWindow, fallback_mix_windows, load_bot_occupancy_windows};

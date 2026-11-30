@@ -17,7 +17,7 @@ use web_server::admin::voice_settings::{
     delete_voice_settings, get_voice_settings, put_voice_settings,
 };
 use web_server::audio::{
-    LiveContainer, SilenceJobContainer, WaveformProgressContainer, create_session_clip,
+    LiveIndexes, SilenceJobContainer, WaveformProgressContainer, create_session_clip,
     download_audio, download_session, generate_session_channel_mix, get_audio,
     get_clip_waveform_data, get_current_month_permission, get_live_stems, get_recording_events,
     get_session_channel_mix, get_session_channel_mix_media, get_session_events,
@@ -25,7 +25,7 @@ use web_server::audio::{
     get_session_silence_free_waveform, get_session_silence_removal_status, get_session_waveform,
     get_waveform_data, live_playlist, live_segment, live_state,
     rebuild_session_silence_free_waveform, rebuild_session_waveform, remove_session_silence,
-    remove_silence, session_live_playlist, session_live_segment, spawn_hls_reaper,
+    remove_silence, session_live_playlist, session_live_segment, spawn_cache_reaper,
 };
 #[cfg(feature = "dev-login")]
 use web_server::auth::dev_login;
@@ -165,12 +165,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         );
     }
 
-    // Periodically delete stale per-recording HLS caches (dead after live).
-    spawn_hls_reaper();
+    // Periodically delete stale mix, silence-free and waveform caches.
+    spawn_cache_reaper();
 
     let silence_jobs = web::Data::new(SilenceJobContainer::default());
     let waveform_progress = web::Data::new(WaveformProgressContainer(RwLock::new(HashMap::new())));
-    let live_container = web::Data::new(LiveContainer::default());
+    let live_indexes = web::Data::new(LiveIndexes::default());
     let agent_grpc_registry = web::Data::new(AgentGrpcRegistry::new(
         &cfg.grpc_address,
         cfg.fbi_agent_registry_secret.clone(),
@@ -357,7 +357,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .app_data(web::Data::new(deletion_policy))
             .app_data(silence_jobs.clone())
             .app_data(waveform_progress.clone())
-            .app_data(live_container.clone())
+            .app_data(live_indexes.clone())
             .app_data(agent_grpc_registry.clone())
             .app_data(keys.clone())
             .app_data(cfg_data.clone())

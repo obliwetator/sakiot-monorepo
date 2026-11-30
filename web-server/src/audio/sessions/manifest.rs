@@ -107,52 +107,34 @@ pub async fn get_session_segment(
     params(
         ("recording_session_id" = i64, Path, description = "Logical recording session id"),
         ("audio_file_id" = i64, Path, description = "Audio fragment id"),
+        PlaylistQuery,
     ),
     responses(
-        (status = 200, description = "HLS playlist for the live fragment; live and empty until its first audio is written", content_type = "application/vnd.apple.mpegurl"),
+        (status = 200, description = "HLS playlist of the fragment so far, built from its file; live and empty until its first audio is written, and ended once it is complete", content_type = "application/vnd.apple.mpegurl"),
+        (status = 400, description = "The fragment is not Opus", body = crate::errors::ApiError),
         (status = 401, description = "Missing or invalid access token", body = crate::errors::ApiError),
-        (status = 404, description = "Fragment not found", body = crate::errors::ApiError),
+        (status = 403, description = "One or more audible channels inaccessible", body = crate::errors::ApiError),
+        (status = 404, description = "Fragment not found, or its file is not on this server", body = crate::errors::ApiError),
         (status = 500, description = "Server error", body = crate::errors::ApiError),
     ),
     security(("access_token" = [])),
 )]
-#[get("/audio/sessions/{recording_session_id}/live/{audio_file_id}/playlist.m3u8")]
+#[get(
+    "/audio/sessions/{recording_session_id}/live/{audio_file_id}/playlist.m3u8",
+    wrap = "Compress::default()"
+)]
 pub async fn session_live_playlist(
     path: web::Path<(i64, i64)>,
+    query: web::Query<PlaylistQuery>,
     token: Option<web::ReqData<Token<Access>>>,
     pool: web::Data<Pool<Postgres>>,
-    container: web::Data<LiveContainer>,
+    indexes: web::Data<LiveIndexes>,
 ) -> Result<HttpResponse, AppError> {
     let token = token.ok_or(AppError::Unauthorized)?;
     let (session_id, audio_file_id) = path.into_inner();
     require_session_access(&pool, session_id, token.viewer()).await?;
     let fragment = load_fragment(&pool, session_id, audio_file_id).await?;
-    let key = fragment_key(&fragment);
-    if super::super::live::ensure_playlist_job(container, pool, key.clone())
-        .await?
-        .is_none()
-    {
-        return Ok(super::super::live::starting_playlist());
-    }
-    super::super::live::mark_cache_access(&key.live_dir(&recording_path())).await;
-    let playlist = key.live_playlist_path(&recording_path());
-    let body = tokio::fs::read(playlist)
-        .await
-        .map_err(|_| AppError::FileNotFound)?;
-    let finalized = std::str::from_utf8(&body)
-        .map(|contents| contents.contains("#EXT-X-ENDLIST"))
-        .unwrap_or(false);
-    Ok(HttpResponse::Ok()
-        .content_type("application/vnd.apple.mpegurl")
-        .insert_header((
-            header::CACHE_CONTROL,
-            if finalized {
-                "public, max-age=300"
-            } else {
-                "no-cache"
-            },
-        ))
-        .body(body))
+    playlist_response(&indexes, &pool, &fragment_key(&fragment), query.delta()).await
 }
 
 #[utoipa::path(
@@ -162,42 +144,31 @@ pub async fn session_live_playlist(
     params(
         ("recording_session_id" = i64, Path, description = "Logical recording session id"),
         ("audio_file_id" = i64, Path, description = "Audio fragment id"),
-        ("segment" = String, Path, description = "HLS segment name"),
+        ("segment" = String, Path, description = "`init.mp4`, or a media segment `seg_{n}.m4s` the playlist lists"),
     ),
     responses(
-        (status = 200, description = "HLS media segment", content_type = "video/mp2t"),
+        (status = 200, description = "fMP4 initialization or media segment, built from the fragment's file", content_type = "audio/mp4"),
+        (status = 400, description = "Invalid segment name, or the fragment is not Opus", body = crate::errors::ApiError),
         (status = 401, description = "Missing or invalid access token", body = crate::errors::ApiError),
-        (status = 404, description = "Segment not found", body = crate::errors::ApiError),
-        (status = 500, description = "Server error", body = crate::errors::ApiError),
+        (status = 403, description = "One or more audible channels inaccessible", body = crate::errors::ApiError),
+        (status = 404, description = "The playlist does not list that segment, or the fragment or its file is not found", body = crate::errors::ApiError),
+        (status = 500, description = "Server error, such as a damaged page in the recording", body = crate::errors::ApiError),
     ),
     security(("access_token" = [])),
 )]
 #[get("/audio/sessions/{recording_session_id}/live/{audio_file_id}/{segment}")]
 pub async fn session_live_segment(
-    req: HttpRequest,
     path: web::Path<(i64, i64, String)>,
     token: Option<web::ReqData<Token<Access>>>,
     pool: web::Data<Pool<Postgres>>,
-) -> Result<impl Responder, AppError> {
+    indexes: web::Data<LiveIndexes>,
+) -> Result<HttpResponse, AppError> {
     let token = token.ok_or(AppError::Unauthorized)?;
     let (session_id, audio_file_id, segment) = path.into_inner();
-    validate_segment_name(&segment)?;
+    let name = media_name(&segment)?;
     require_session_access(&pool, session_id, token.viewer()).await?;
     let fragment = load_fragment(&pool, session_id, audio_file_id).await?;
-    let key = fragment_key(&fragment);
-    super::super::live::mark_cache_access(&key.live_dir(&recording_path())).await;
-    let path = key.live_segment_path(&recording_path(), &segment);
-    let file = NamedFile::open(path).map_err(|_| AppError::FileNotFound)?;
-    let mut response = file.into_response(&req);
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static(if segment.starts_with("seg_") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "public, max-age=3600"
-        }),
-    );
-    Ok(response)
+    media_response(&indexes, &pool, &fragment_key(&fragment), name).await
 }
 
 pub(super) async fn build_manifest(
@@ -516,18 +487,4 @@ pub(super) fn fragment_path(fragment: &AudioFragment) -> PathBuf {
         fragment.file_name.clone(),
     )
     .recording_path(&recording_path())
-}
-
-pub(super) fn validate_segment_name(segment: &str) -> Result<(), AppError> {
-    if segment.is_empty()
-        || segment == "playlist.m3u8"
-        || segment == "state"
-        || segment.contains('/')
-        || segment.contains("..")
-        || segment.contains('\\')
-    {
-        Err(AppError::BadRequest("Invalid HLS segment name".into()))
-    } else {
-        Ok(())
-    }
 }

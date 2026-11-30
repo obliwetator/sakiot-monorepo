@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 
 use crate::errors::AppError;
 
-use super::super::super::live::mark_cache_access;
 use super::super::super::paths::recording_path;
 use super::super::{AudioFragment, SessionAccess};
 use super::occupancy::MixWindow;
@@ -19,6 +18,31 @@ use super::{
     ChannelMixResponse, ChannelMixScope, ChannelMixStatus, ChannelMixTrack, MIX_FINGERPRINT,
     MIX_OUTPUT, MIX_SETTINGS, MixContributor, MixPlan,
 };
+
+/// A file in a mix directory whose mtime says when the mix was last read:
+/// reads do not change the directory's own mtime. The cache reaper and the
+/// archive's cache cap go by the later of the two.
+pub(crate) const CACHE_ACCESS_MARKER: &str = ".sakiot-cache-access";
+const CACHE_ACCESS_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Refreshes `directory`'s access marker, at most once a minute. Best effort:
+/// serving the mix matters more than the marker.
+pub(super) async fn mark_cache_access(directory: &std::path::Path) {
+    let marker = directory.join(CACHE_ACCESS_MARKER);
+    if let Ok(metadata) = tokio::fs::metadata(&marker).await
+        && let Ok(modified) = metadata.modified()
+        && modified
+            .elapsed()
+            .is_ok_and(|age| age < CACHE_ACCESS_REFRESH_INTERVAL)
+    {
+        return;
+    }
+    if let Err(error) =
+        tokio::fs::write(marker, chrono::Utc::now().timestamp_millis().to_string()).await
+    {
+        tracing::warn!(path = %directory.display(), ?error, "cache access marker update failed");
+    }
+}
 
 /// Where a mix is cached. A viewer who may not hear every track gets a mix
 /// without them, cached apart under the recordings it leaves out

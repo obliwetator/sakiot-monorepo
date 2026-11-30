@@ -15,8 +15,8 @@
 //! SELECT * FROM audio_files WHERE reaped = TRUE ORDER BY start_ts DESC;
 //! ```
 //!
-//! Purge mode (`REAPER_PURGE=1`): one-shot wipe — delete the `.ogg` and any
-//! `hls-{stem}/` cache dir, then `DELETE FROM audio_files` for those rows.
+//! Purge mode (`REAPER_PURGE=1`): one-shot wipe — delete the `.ogg`, then
+//! `DELETE FROM audio_files` for those rows.
 //! Use after a long zombie buildup when you don't want to inspect each one.
 //!
 //! `bot_reaper_state.last_reap_ts` records when the startup reaper last ran.
@@ -85,12 +85,6 @@ pub async fn reap_zombie_recordings(pool: &Pool<Postgres>) -> DbResult<()> {
                 Err(e) => {
                     error!(path = %path.display(), error = %e, "reaper: delete failed");
                 }
-            }
-            let hls = key.live_dir(&recording_root);
-            if hls.exists()
-                && let Err(e) = std::fs::remove_dir_all(&hls)
-            {
-                warn!(path = %hls.display(), error = %e, "reaper: hls cleanup failed");
             }
         }
     }

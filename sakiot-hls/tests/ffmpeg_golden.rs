@@ -1,9 +1,10 @@
 //! The crate's output against ffmpeg's HLS muxer for the same Ogg file.
 //!
 //! `fixtures/tone.ogg` is 5.3 s of a stereo tone from libopus; the other
-//! fixtures are what `web-server`'s ffmpeg live pipeline wrote for it (see
-//! `fixtures/README.md`). Byte equality, less ffmpeg's `udta`, `styp` and
-//! `sidx`, means players get exactly what they got from ffmpeg.
+//! fixtures are what `web-server`'s ffmpeg live pipeline, which this crate
+//! replaced, wrote for it (see `fixtures/README.md`). Byte equality, less
+//! ffmpeg's `udta`, `styp` and `sidx`, means players get exactly what they got
+//! from ffmpeg.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
