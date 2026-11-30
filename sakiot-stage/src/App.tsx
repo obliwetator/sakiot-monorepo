@@ -1,13 +1,12 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
-	BrowserRouter,
 	createBrowserRouter,
 	createRoutesFromElements,
 	RouterProvider,
 } from "react-router-dom";
+import { AuthShellContext } from "./app/authShellContext";
 import { BundleUpdatePrompt } from "./app/BundleUpdatePrompt";
 import { useAuthBootstrap } from "./app/useAuthBootstrap";
-import { LayoutsWithNavbar } from "./layouts/LayoutsWithNavbar";
 import {
 	dropPreviousAccountData,
 	useCrossTabLogin,
@@ -20,6 +19,7 @@ import { appRoutesElement } from "./routes/AppRoutes";
 const mainRouter = createBrowserRouter(
 	createRoutesFromElements(appRoutesElement),
 );
+
 function AuthenticatedApp() {
 	const { authData, isLoading, isLoggedIn } = useAuthBootstrap();
 	const previousUser = useRef<string | null | undefined>(undefined);
@@ -39,35 +39,17 @@ function AuthenticatedApp() {
 	useCrossTabLogin();
 	useRealtime(mainRouter, userId);
 
-	let content: ReactNode;
-	if (isLoading || !isLoggedIn) {
-		content = (
-			<BrowserRouter>
-				<LayoutsWithNavbar>
-					<div className="p-4">
-						{!isLoggedIn && !isLoading
-							? "You are not logged in or you are not authorized to view this content"
-							: "Loading Site"}
-					</div>
-				</LayoutsWithNavbar>
-				<BundleUpdatePrompt />
-			</BrowserRouter>
-		);
-	} else {
-		content = (
-			<>
-				<RouterProvider router={mainRouter} />
-				<BundleUpdatePrompt />
-				{authData?.user?.is_dev && (
-					<div className="fixed bottom-4 right-4 bg-danger text-canvas px-2 py-1 rounded-[1px] font-bold z-9999 pointer-events-none">
-						DEV ACCOUNT
-					</div>
-				)}
-			</>
-		);
-	}
-
-	return <>{content}</>;
+	return (
+		<AuthShellContext.Provider value={{ authData, isLoading, isLoggedIn }}>
+			<RouterProvider router={mainRouter} />
+			<BundleUpdatePrompt />
+			{isLoggedIn && authData?.user?.is_dev && (
+				<div className="fixed bottom-4 right-4 bg-danger text-canvas px-2 py-1 rounded-[1px] font-bold z-9999 pointer-events-none">
+					DEV ACCOUNT
+				</div>
+			)}
+		</AuthShellContext.Provider>
+	);
 }
 
 export default AuthenticatedApp;
