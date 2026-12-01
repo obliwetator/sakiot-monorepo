@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     # Back after a reboot, so tests find it; `docker compose stop` or
     # `cargo dev db down` keeps it down.
     restart: unless-stopped
