@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Counter, Gauge, Histogram};
 
+use super::protocol::ResyncReason;
+
 pub(super) struct Metrics {
     /// 1 while LISTEN is active, 0 while the listener reconnects.
     pub listener_connected: Gauge<u64>,
@@ -36,7 +38,7 @@ pub(super) fn metrics() -> &'static Metrics {
     static METRICS: OnceLock<Metrics> = OnceLock::new();
     METRICS.get_or_init(|| {
         let meter = opentelemetry::global::meter(crate::telemetry::SERVICE_NAME);
-        Metrics {
+        let metrics = Metrics {
             listener_connected: meter
                 .u64_gauge("realtime_listener_connected")
                 .with_description("1 while the realtime database listener is active")
@@ -75,19 +77,39 @@ pub(super) fn metrics() -> &'static Metrics {
                 .f64_gauge("pg_notification_queue_usage")
                 .with_description("Fraction of PostgreSQL's NOTIFY queue in use")
                 .build(),
+        };
+        metrics.listener_reconnects.add(0, &[]);
+        metrics.queue_overflows.add(0, &[]);
+        for reason in [
+            ResyncReason::ListenerReconnected,
+            ResyncReason::QueueOverflow,
+            ResyncReason::Permissions,
+        ] {
+            metrics
+                .resyncs
+                .add(0, &[KeyValue::new("reason", reason_label(reason))]);
         }
+        metrics
     })
 }
 
-pub(super) fn resync(reason: super::protocol::ResyncReason, count: u64) {
-    let reason = match reason {
-        super::protocol::ResyncReason::ListenerReconnected => "listener_reconnected",
-        super::protocol::ResyncReason::QueueOverflow => "queue_overflow",
-        super::protocol::ResyncReason::Permissions => "permissions",
-    };
+/// See [`crate::telemetry::start_failure_counters_at_zero`].
+pub(crate) fn start_failure_counters_at_zero() {
+    metrics();
+}
+
+fn reason_label(reason: ResyncReason) -> &'static str {
+    match reason {
+        ResyncReason::ListenerReconnected => "listener_reconnected",
+        ResyncReason::QueueOverflow => "queue_overflow",
+        ResyncReason::Permissions => "permissions",
+    }
+}
+
+pub(super) fn resync(reason: ResyncReason, count: u64) {
     metrics()
         .resyncs
-        .add(count, &[KeyValue::new("reason", reason)]);
+        .add(count, &[KeyValue::new("reason", reason_label(reason))]);
 }
 
 /// One re-authorized subscription, by outcome: `granted`, `changed`,

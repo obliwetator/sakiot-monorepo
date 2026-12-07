@@ -23,7 +23,7 @@ fn instruments() -> &'static ArchiveMetrics {
     static METRICS: OnceLock<ArchiveMetrics> = OnceLock::new();
     METRICS.get_or_init(|| {
         let meter = opentelemetry::global::meter(crate::telemetry::SERVICE_NAME);
-        ArchiveMetrics {
+        let metrics = ArchiveMetrics {
             pending_objects: meter
                 .u64_gauge("media_archive_pending_objects")
                 .with_description("Media objects waiting for archive verification")
@@ -65,8 +65,17 @@ fn instruments() -> &'static ArchiveMetrics {
                 .with_description("Verified local media bytes eligible for safe eviction")
                 .with_unit("By")
                 .build(),
-        }
+        };
+        metrics.upload_failures.add(0, &[]);
+        metrics.verification_failures.add(0, &[]);
+        metrics.remote_read_failures.add(0, &[]);
+        metrics
     })
+}
+
+/// See [`crate::telemetry::start_failure_counters_at_zero`].
+pub(crate) fn start_failure_counters_at_zero() {
+    instruments();
 }
 
 pub(crate) fn record_status(status: &ArchiveStatus) {

@@ -53,6 +53,17 @@ pub fn init_stderr_logging() {
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
+/// Creates the failure counters with each known series at zero. A series that
+/// first appears at 1 has no earlier sample, so `increase()` and `rate()` never
+/// count that first failure, and a panel or alert on a rare failure misses it.
+/// Call after [`init_telemetry`]: an instrument created before the meter
+/// provider is installed stays a no-op for the life of the process.
+pub fn start_failure_counters_at_zero() {
+    crate::grpc_client::start_failure_counter_at_zero();
+    crate::media_archive::start_failure_counters_at_zero();
+    crate::realtime::start_failure_counters_at_zero();
+}
+
 pub fn init_telemetry(port: u16) {
     let otlp_exporter = match opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()

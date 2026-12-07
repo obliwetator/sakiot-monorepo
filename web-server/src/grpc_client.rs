@@ -19,16 +19,32 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// pin an actix worker thread forever.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Every operation `record_failure` is called with, each counted from zero.
+const OPERATIONS: [&str; 2] = ["jammer_connect", "jammer_jam_it"];
+
 fn failure_counter() -> &'static Counter<u64> {
     FAILURE_COUNTER.get_or_init(|| {
-        opentelemetry::global::meter(crate::telemetry::SERVICE_NAME)
+        let counter = opentelemetry::global::meter(crate::telemetry::SERVICE_NAME)
             .u64_counter("fbi_agent_grpc_failures")
             .with_description("Outbound gRPC failures from web_server to FBI agent")
-            .build()
+            .build();
+        for operation in OPERATIONS {
+            counter.add(0, &[KeyValue::new("operation", operation)]);
+        }
+        counter
     })
 }
 
+/// See [`crate::telemetry::start_failure_counters_at_zero`].
+pub(crate) fn start_failure_counter_at_zero() {
+    failure_counter();
+}
+
 pub fn record_failure(operation: &'static str) {
+    debug_assert!(
+        OPERATIONS.contains(&operation),
+        "add {operation} to OPERATIONS so it is counted from zero"
+    );
     failure_counter().add(1, &[KeyValue::new("operation", operation)]);
 }
 

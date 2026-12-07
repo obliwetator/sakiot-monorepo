@@ -190,6 +190,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // runs on its own single-threaded runtime.
     web_server::runtime_metrics::observe_current("main".to_string());
     web_server::process_metrics::observe();
+    web_server::telemetry::start_failure_counters_at_zero();
     let server = HttpServer::new(move || {
         web_server::runtime_metrics::observe_current(
             std::thread::current()

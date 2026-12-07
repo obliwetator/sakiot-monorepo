@@ -10,6 +10,7 @@ use sakiot_storage::{Archive, ArchiveConfig, ArchiveMode, FileDigest, StorageErr
 use sqlx::{Pool, Postgres};
 
 pub use cli::run_media_command;
+pub(crate) use metrics::start_failure_counters_at_zero;
 pub(crate) use repository::recording_id;
 pub use serve::RemoteDisposition;
 pub use worker::{spawn_archive_worker, spawn_local_cleanup};

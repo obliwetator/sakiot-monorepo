@@ -16,6 +16,7 @@ use opentelemetry::KeyValue;
 
 pub use hub::{Connection, ConnectionStates, Hub};
 pub use listener::spawn as spawn_listener;
+pub(crate) use metrics::start_failure_counters_at_zero;
 pub use socket::{origin_allowed, realtime_socket};
 
 /// Register the realtime WebSocket route.
