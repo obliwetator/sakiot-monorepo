@@ -113,11 +113,20 @@ impl MediaArchive {
     }
 }
 
+// These are not the web server's media_archive_* metrics: the collector's
+// Prometheus exporter drops samples from a metric family whose label names
+// differ between processes, and web_server's carry `service_port` (and
+// `direction`). Sharing the names made both sides' series flicker in and out.
+
+/// Read durations in seconds; the SDK's default buckets are sized for
+/// milliseconds and would put every read under 5 s in one bucket.
+const READ_DURATION_BOUNDARIES: [f64; 10] = [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
+
 fn remote_read_failures() -> &'static Counter<u64> {
     static COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
     COUNTER.get_or_init(|| {
         opentelemetry::global::meter(crate::config::SERVICE_NAME)
-            .u64_counter("media_archive_remote_read_failures")
+            .u64_counter("fbi_agent_archive_read_failures")
             .with_description("Failed FBI-agent runtime reads from B2")
             .build()
     })
@@ -127,7 +136,7 @@ fn remote_read_bytes() -> &'static Counter<u64> {
     static COUNTER: OnceLock<Counter<u64>> = OnceLock::new();
     COUNTER.get_or_init(|| {
         opentelemetry::global::meter(crate::config::SERVICE_NAME)
-            .u64_counter("media_archive_transferred_bytes")
+            .u64_counter("fbi_agent_archive_read_bytes")
             .with_description("Bytes hydrated from B2 for FBI-agent playback")
             .with_unit("By")
             .build()
@@ -138,9 +147,10 @@ fn remote_read_duration() -> &'static Histogram<f64> {
     static HISTOGRAM: OnceLock<Histogram<f64>> = OnceLock::new();
     HISTOGRAM.get_or_init(|| {
         opentelemetry::global::meter(crate::config::SERVICE_NAME)
-            .f64_histogram("media_archive_transfer_duration")
+            .f64_histogram("fbi_agent_archive_read_duration")
             .with_description("B2 clip hydration duration")
             .with_unit("s")
+            .with_boundaries(READ_DURATION_BOUNDARIES.to_vec())
             .build()
     })
 }
