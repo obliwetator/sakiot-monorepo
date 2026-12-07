@@ -36,6 +36,15 @@ It builds a copy with songbird's own `Cargo.lock`, because the published crate
 ships no test media and one unrelated unit test embeds `resources/loop.wav` at
 compile time; the copy gets an empty stand-in for it.
 
+**Second patch: counting dropped packets.** Upstream drops a DAVE-encrypted
+packet it cannot decrypt without a trace, which is how the bug above lost six
+hours unnoticed. `src/driver/dave_drops.rs` counts each drop by reason
+(`DaveDropReason`, exported from `songbird::driver`), and
+`src/driver/tasks/udp_rx/mod.rs` records one at each early return. The bot
+exports the counts as `voice_dave_packets_dropped{reason}`. A few drops while a
+user joins or the DAVE session changes are normal; a steady `unmapped_ssrc`
+rate means a speaker is being lost.
+
 To see the whole patch, diff this directory against the registry copy:
 
 ```sh
@@ -44,7 +53,10 @@ diff -ru ~/.cargo/registry/src/*/songbird-0.6.0 vendor/songbird
 
 **Dropping it.** Upstream's `current` and `next` branches still had the bug on
 2026-11-27, and 0.6.1 is no different. Once a release fixes it, delete this
-directory and the `[patch.crates-io]` entry, and upgrade.
+directory and the `[patch.crates-io]` entry, and upgrade. The drop counter
+goes with it (remove `register_dave_drops` in `fbi-agent/src/metrics/otel.rs`)
+unless upstream has a way to count drops by then, or the counter alone is
+judged worth a vendored copy.
 `scripts/check-upstream-pins.sh` flags each songbird release. Before then,
 moving to a newer songbird means vendoring that release again and reapplying
 the patch.

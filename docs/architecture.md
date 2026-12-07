@@ -24,7 +24,7 @@ is the map that sits above them.
 | `ops/sakiot-dev` | Rust CLI | Local development orchestration (`cargo dev`). |
 | `ops/sakiot-deploy` | Rust CLI | The deployment engine that runs on the VPS. |
 | `ops/sakiot-speakers` | Rust CLI | Bot accounts that talk in a voice channel, to measure the real bot's recording cost. |
-| `vendor/songbird` | Patched crate | songbird 0.6.0 with a fix for a quick rejoin silencing a user (see `vendor/README.md`). |
+| `vendor/songbird` | Patched crate | songbird 0.6.0 with a fix for a quick rejoin silencing a user, and a count of the encrypted packets it drops (see `vendor/README.md`). |
 
 ## System shape
 

@@ -27,4 +27,4 @@ CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${repo_root}/target/vendor-songbird}" \
   --locked \
   --lib \
   --features receive \
-  -- driver::tasks::message
+  -- driver::tasks::message driver::dave_drops

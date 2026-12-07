@@ -182,7 +182,29 @@ impl BotMetrics {
         register_process_usage(&instruments);
         register_event_counters(&instruments);
         register_recording_counters(&instruments);
+        register_dave_drops(&instruments);
     }
+}
+
+/// Encrypted voice packets songbird dropped before decoding, by reason
+/// (`vendor/README.md`). Audio lost this way is otherwise indistinguishable
+/// from a user who stopped talking. A few at a join or a DAVE transition are
+/// normal; a steady `unmapped_ssrc` rate means a speaker is being lost, as in
+/// the quick-rejoin bug.
+fn register_dave_drops(instruments: &Instruments) {
+    let (_, runtime, release_id) = instruments.context();
+    instruments
+        .meter
+        .u64_observable_counter("voice_dave_packets_dropped")
+        .with_description("Encrypted voice packets dropped before decoding, by reason")
+        .with_callback(move |observer| {
+            for reason in songbird::driver::DaveDropReason::ALL {
+                let mut labels = deployment_labels(&runtime, release_id.as_str());
+                labels.push(KeyValue::new("reason", reason.as_str()));
+                observer.observe(reason.count(), &labels);
+            }
+        })
+        .build();
 }
 
 fn register_process_gauges(instruments: &Instruments) {

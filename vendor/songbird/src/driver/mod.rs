@@ -14,6 +14,8 @@ pub mod bench_internals;
 pub(crate) mod connection;
 mod crypto;
 #[cfg(feature = "receive")]
+mod dave_drops;
+#[cfg(feature = "receive")]
 mod decode_mode;
 mod mix_mode;
 pub mod retry;
@@ -27,6 +29,8 @@ mod test_impls;
 use connection::error::{Error, Result};
 pub use crypto::CryptoMode;
 pub(crate) use crypto::CryptoState;
+#[cfg(feature = "receive")]
+pub use dave_drops::DaveDropReason;
 #[cfg(feature = "receive")]
 pub use decode_mode::*;
 pub use mix_mode::MixMode;

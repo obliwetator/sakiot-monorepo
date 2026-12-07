@@ -5,7 +5,7 @@ mod ssrc_state;
 use self::{decode_sizes::*, playout_buffer::*, ssrc_state::*};
 
 use super::message::*;
-use crate::driver::{CryptoMode, DecodeMode};
+use crate::driver::{CryptoMode, DaveDropReason, DecodeMode};
 use crate::{
     constants::*,
     driver::crypto::Cipher,
@@ -196,17 +196,20 @@ impl UdpRx {
                         && body[body_length - DAVE_MAGIC_MARKER.len()..body_length]
                             == DAVE_MAGIC_MARKER
                     {
-                        // Silently drop encrypted packets if it's not possible to decrypt them for
+                        // Drop encrypted packets if it's not possible to decrypt them for
                         // one reason or another; otherwise there'd be error logs for trying to decode
-                        // Opus
+                        // Opus. Sakiot patch: each drop is counted (DaveDropReason).
                         let Some(user_id) = self.ssrc_signalling.user_for_ssrc(ssrc) else {
+                            DaveDropReason::UnmappedSsrc.record();
                             return;
                         };
                         let Some(ref mut dave_session) = *self.dave_session.write().unwrap() else {
+                            DaveDropReason::SessionNotReady.record();
                             return;
                         };
 
                         if !dave_session.is_ready() {
+                            DaveDropReason::SessionNotReady.record();
                             return;
                         }
 
@@ -228,10 +231,12 @@ impl UdpRx {
                                 },
                             )) => {
                                 // Silently drop encrypted packets for users whose ratchets are not configured yet.
+                                DaveDropReason::NoDecryptor.record();
                                 return;
                             },
                             Err(e) => {
                                 error!(error = ?e, "DAVE decryption failed");
+                                DaveDropReason::DecryptFailed.record();
                                 return;
                             },
                         }
