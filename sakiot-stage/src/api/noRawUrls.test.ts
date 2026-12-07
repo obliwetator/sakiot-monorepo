@@ -123,7 +123,9 @@ describe("api request URLs", () => {
 			1,
 		);
 		expect(
-			rawUrlOffenders("const u = apiAbsoluteUrl(API_ROUTES.audio, p);"),
+			rawUrlOffenders(
+				"const u = apiAbsoluteUrl(API_ROUTES.sessionManifest, p);",
+			),
 		).toEqual([]);
 	});
 });

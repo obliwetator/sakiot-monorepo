@@ -1,8 +1,8 @@
 /**
  * Colour values for APIs that take strings instead of class names: canvas
- * contexts, SVG presentation attributes, and wavesurfer options. Tailwind
- * classes cannot reach those, so the values are declared once here and
- * referenced everywhere else.
+ * contexts and SVG presentation attributes. Tailwind classes cannot reach
+ * those, so the values are declared once here and referenced everywhere
+ * else.
  *
  * `src/index.css` (`@theme`) is the equivalent single source for CSS and
  * Tailwind utilities. Together those two files are the only places in the
@@ -29,11 +29,6 @@ export const palette = {
 	slate500: "#64748b",
 	slate900: "#0f172a",
 	white: "#ffffff",
-	/** wavesurfer waveform fill for the manual generate widget. */
-	magenta: "#ff00ff",
-	magentaDark: "#cc00cc",
-	/** wavesurfer timeline label text. */
-	waveformLabel: "#6a6a6a",
 } as const;
 
 /** `rgba()` string for a palette hex at the given alpha. */

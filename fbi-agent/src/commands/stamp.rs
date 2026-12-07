@@ -126,8 +126,7 @@ pub async fn handle_stamp(
         }
     };
     let active_file_id = active_recording.map(|recording| recording.audio_file_id);
-    let recording_session_id =
-        active_recording.and_then(|recording| recording.recording_session_id);
+    let recording_session_id = active_recording.map(|recording| recording.recording_session_id);
 
     let stamp = crate::database::stamps::NewStamp {
         guild_id: guild_id.to_i64(),

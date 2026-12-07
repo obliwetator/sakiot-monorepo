@@ -28,21 +28,11 @@ pub(super) async fn source_path(k: &RecordingKey) -> Option<PathBuf> {
     }
 }
 
-pub(super) struct DbRecordingState {
-    pub start_ts: Option<i64>,
-    pub end_ts: Option<i64>,
-    /// Still being recorded: no end yet, not reaped, and its recorder alive.
-    pub live: bool,
-}
-
-pub(super) async fn db_state(
-    pool: &Pool<Postgres>,
-    stem: &str,
-) -> Result<DbRecordingState, AppError> {
-    let row = sqlx::query!(
-        "SELECT af.start_ts,
-                af.end_ts,
-                (
+/// Whether the recording `stem` is still being recorded: no end yet, not
+/// reaped, and its recorder alive. An unknown stem is not live.
+pub(super) async fn is_live(pool: &Pool<Postgres>, stem: &str) -> Result<bool, AppError> {
+    let live = sqlx::query_scalar!(
+        "SELECT (
                     af.end_ts IS NULL
                     AND af.reaped IS FALSE
                     AND EXISTS (SELECT 1 FROM live_audio_files live WHERE live.id = af.id)
@@ -53,15 +43,5 @@ pub(super) async fn db_state(
     )
     .fetch_optional(pool)
     .await?;
-    Ok(row
-        .map(|r| DbRecordingState {
-            start_ts: r.start_ts,
-            end_ts: r.end_ts,
-            live: r.live.unwrap_or(false),
-        })
-        .unwrap_or(DbRecordingState {
-            start_ts: None,
-            end_ts: None,
-            live: false,
-        }))
+    Ok(live.flatten().unwrap_or(false))
 }

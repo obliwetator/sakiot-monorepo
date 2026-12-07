@@ -113,7 +113,7 @@ pub struct ChannelMixGenerationSettings {
 pub struct ChannelMixSourceSegment {
     pub id: String,
     pub audio_file_id: String,
-    pub recording_session_id: Option<String>,
+    pub recording_session_id: String,
     pub start_ms: i64,
     pub end_ms: i64,
     pub source_offset_ms: i64,
@@ -199,7 +199,7 @@ pub fn intersect_mix_intervals(left: MixInterval, right: MixInterval) -> Option<
 #[derive(Clone, Debug)]
 struct MixSource {
     audio_file_id: i64,
-    recording_session_id: Option<i64>,
+    recording_session_id: i64,
     participant_user_id: i64,
     guild_id: i64,
     channel_id: i64,
@@ -218,7 +218,7 @@ struct MixSource {
 
 #[derive(Clone, Debug)]
 struct MixContributor {
-    session_id: Option<i64>,
+    session_id: i64,
     user_id: i64,
     state: String,
     fragment: AudioFragment,

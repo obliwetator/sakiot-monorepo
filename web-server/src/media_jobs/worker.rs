@@ -17,30 +17,12 @@ async fn run_attempt(
         token: &job.token,
     };
     match &job.request {
-        MediaJobRequest::RecordingSilence {
-            guild_id,
-            channel_id,
-            year,
-            month,
-            file_name,
-        } => {
-            crate::audio::silence::run_recording_silence_job(
-                &attempt,
-                *guild_id,
-                *channel_id,
-                *year,
-                *month,
-                file_name,
-            )
-            .await
-        }
         MediaJobRequest::RecordingWaveform {
             guild_id,
             channel_id,
             year,
             month,
             file_name,
-            silence_free,
         } => {
             crate::audio::peaks::run_recording_waveform_job(
                 &attempt,
@@ -49,7 +31,6 @@ async fn run_attempt(
                 *year,
                 *month,
                 file_name,
-                *silence_free,
             )
             .await
         }

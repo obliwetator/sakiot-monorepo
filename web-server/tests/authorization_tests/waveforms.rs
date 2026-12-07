@@ -84,8 +84,20 @@ async fn recordings_are_served_from_their_peaks_and_decoded_only_once_ended(
     );
     for (stem, end_ts) in [(live, None), (with_peaks, None), (ended, Some(2_000_i64))] {
         sqlx::query(
-            "INSERT INTO audio_files (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts)
-             VALUES ($1, $2, $3, $4, 2026, 5, 1000, $5)",
+            "WITH session AS (
+                INSERT INTO recording_sessions
+                    (guild_id, user_id, starting_channel_id, current_channel_id, state,
+                     started_at, ended_at)
+                VALUES ($2, $4, $3, $3,
+                        CASE WHEN $5::bigint IS NULL THEN 'active' ELSE 'finalized' END,
+                        to_timestamp(1),
+                        CASE WHEN $5::bigint IS NULL THEN NULL ELSE to_timestamp(2) END)
+                RETURNING id
+             )
+             INSERT INTO audio_files
+                (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts,
+                 recording_session_id, segment_index)
+             SELECT $1, $2, $3, $4, 2026, 5, 1000, $5, id, 0 FROM session",
         )
         .bind(stem)
         .bind(ALLOWED_GUILD_ID)

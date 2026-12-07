@@ -121,7 +121,6 @@ export const TAG_TYPES = [
 	"RecordingPrivacy",
 	"Recordings",
 	"LiveStems",
-	"LiveState",
 	"Stamps",
 	"GuildRoles",
 	/** Member search over the guild roster. */

@@ -1,5 +1,4 @@
 use actix_web::{HttpResponse, Responder, get, web};
-use sakiot_paths::RecordingKey;
 use serde::Serialize;
 use serde_with::{As, DisplayFromStr};
 use sqlx::{Pool, Postgres};
@@ -46,8 +45,6 @@ pub struct StampInfo {
     segment_index: Option<i32>,
     session_started_at_ms: Option<i64>,
     session_fragment_count: Option<i64>,
-    audio_url: Option<String>,
-    waveform_url: Option<String>,
 }
 
 #[utoipa::path(
@@ -180,39 +177,28 @@ pub async fn get_stamps(
 
     let enriched: Vec<StampInfo> = rows
         .into_iter()
-        .map(|r| {
-            let urls = match (&r.file_name, r.year, r.month) {
-                (Some(stem), Some(y), Some(m)) if (1..=12).contains(&m) => {
-                    let key = RecordingKey::new(r.guild_id, r.channel_id, y, m as u32, stem);
-                    (Some(key.audio_url()), Some(key.waveform_url()))
-                }
-                _ => (None, None),
-            };
-            StampInfo {
-                id: r.id,
-                guild_id: r.guild_id,
-                channel_id: r.channel_id,
-                target_user_id: r.target_user_id,
-                stamper_user_id: r.stamper_user_id,
-                stamp_ts: r.stamp_ts,
-                offset_ms: r.offset_ms,
-                audio_file_id: r.audio_file_id,
-                note: r.note,
-                created_at: r.created_at,
-                target_name: r.target_name,
-                stamper_name: r.stamper_name,
-                channel_name: r.channel_name,
-                file_name: r.file_name,
-                year: r.year,
-                month: r.month,
-                start_ts: r.start_ts,
-                recording_session_id: r.recording_session_id.map(|id| id.to_string()),
-                segment_index: r.segment_index,
-                session_started_at_ms: r.session_started_at_ms,
-                session_fragment_count: r.session_fragment_count,
-                audio_url: urls.0,
-                waveform_url: urls.1,
-            }
+        .map(|r| StampInfo {
+            id: r.id,
+            guild_id: r.guild_id,
+            channel_id: r.channel_id,
+            target_user_id: r.target_user_id,
+            stamper_user_id: r.stamper_user_id,
+            stamp_ts: r.stamp_ts,
+            offset_ms: r.offset_ms,
+            audio_file_id: r.audio_file_id,
+            note: r.note,
+            created_at: r.created_at,
+            target_name: r.target_name,
+            stamper_name: r.stamper_name,
+            channel_name: r.channel_name,
+            file_name: r.file_name,
+            year: r.year,
+            month: r.month,
+            start_ts: r.start_ts,
+            recording_session_id: r.recording_session_id.map(|id| id.to_string()),
+            segment_index: r.segment_index,
+            session_started_at_ms: r.session_started_at_ms,
+            session_fragment_count: r.session_fragment_count,
         })
         .collect();
 

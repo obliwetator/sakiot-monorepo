@@ -144,7 +144,7 @@ fn tracks_include_anchor_and_aligned_authenticated_source_metadata() {
         guild_id: 1,
         channel_id: 10,
         user_id: 3,
-        recording_session_id: Some(1),
+        recording_session_id: 1,
         file_name: "1000-3".into(),
         year: 2026,
         month: 8,
@@ -156,7 +156,7 @@ fn tracks_include_anchor_and_aligned_authenticated_source_metadata() {
     let contributor = AudioFragment {
         id: 22,
         user_id: 7,
-        recording_session_id: Some(2),
+        recording_session_id: 2,
         file_name: "1200-7".into(),
         start_ms: 1_000,
         end_ms: Some(3_000),
@@ -195,7 +195,7 @@ fn tracks_include_anchor_and_aligned_authenticated_source_metadata() {
     assert_eq!(segment.source_offset_ms, 500);
     assert!(segment.live);
     assert_eq!(segment.id, "22:1500");
-    assert_eq!(segment.recording_session_id.as_deref(), Some("2"));
+    assert_eq!(segment.recording_session_id, "2");
     assert_eq!(segment.media_url, "/api/audio/sessions/2/segments/22");
     assert_eq!(
         segment.hls_playlist_url,
@@ -351,7 +351,7 @@ fn channel_switches_never_contribute_to_the_wrong_anchor_visit() {
         guild_id: 1,
         channel_id: 10,
         user_id: 20,
-        recording_session_id: Some(1),
+        recording_session_id: 1,
         file_name: "anchor".into(),
         year: 2026,
         month: 8,
@@ -391,7 +391,7 @@ fn ffmpeg_graph_uses_timestamp_delay_mono_mix_and_limiter() {
         contributors: Vec::new(),
         sources: vec![MixSource {
             audio_file_id: 2,
-            recording_session_id: None,
+            recording_session_id: 1,
             participant_user_id: 20,
             guild_id: 1,
             channel_id: 10,
@@ -538,7 +538,7 @@ async fn ffmpeg_fixture_starts_delayed_audio_at_the_expected_offset() {
         contributors: Vec::new(),
         sources: vec![MixSource {
             audio_file_id: 2,
-            recording_session_id: None,
+            recording_session_id: 1,
             participant_user_id: 20,
             guild_id: 1,
             channel_id: 10,

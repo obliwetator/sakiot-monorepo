@@ -233,7 +233,7 @@ pub(super) fn mix_source_fingerprint(
         parts.push(format!(
             "source:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             fragment.id,
-            contributor.session_id.unwrap_or(0),
+            contributor.session_id,
             contributor.user_id,
             fragment.channel_id,
             fragment.start_ms,

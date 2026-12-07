@@ -139,10 +139,9 @@ async fn load_session<'e>(
     })
 }
 
-/// Keeps stem-based routes compatible while applying logical-session
-/// authorization whenever the physical file has a logical parent. A viewer
-/// must never retrieve one permitted fragment from an otherwise forbidden
-/// multi-channel session. Returns the viewer's access to the guild.
+/// Authorizes a stem-based route through the recording's session, so a
+/// viewer never retrieves one permitted fragment of an otherwise forbidden
+/// multi-channel session. A recording that does not exist is not found.
 pub(crate) async fn require_recording_access(
     pool: &web::Data<Pool<Postgres>>,
     guild_id: i64,
@@ -151,62 +150,10 @@ pub(crate) async fn require_recording_access(
     month: i32,
     file_name: &str,
     viewer: Viewer,
-) -> Result<GuildAccess, AppError> {
-    let file = FileRef {
-        guild_id,
-        channel_id,
-        year,
-        month,
-        file_name,
-    };
-    recording_access(pool, file, viewer, false).await
-}
-
-/// `require_recording_access` for making a clip of the recording, which a
-/// session its speaker is erasing does not allow.
-pub(crate) async fn require_recording_source(
-    pool: &web::Data<Pool<Postgres>>,
-    guild_id: i64,
-    channel_id: i64,
-    year: i32,
-    month: i32,
-    file_name: &str,
-    viewer: Viewer,
-) -> Result<GuildAccess, AppError> {
-    let file = FileRef {
-        guild_id,
-        channel_id,
-        year,
-        month,
-        file_name,
-    };
-    recording_access(pool, file, viewer, true).await
-}
-
-/// A physical recording as stem-based routes name it.
-struct FileRef<'a> {
-    guild_id: i64,
-    channel_id: i64,
-    year: i32,
-    month: i32,
-    file_name: &'a str,
-}
-
-async fn recording_access(
-    pool: &web::Data<Pool<Postgres>>,
-    FileRef {
-        guild_id,
-        channel_id,
-        year,
-        month,
-        file_name,
-    }: FileRef<'_>,
-    viewer: Viewer,
-    source: bool,
-) -> Result<GuildAccess, AppError> {
+) -> Result<(), AppError> {
     let stem = file_name.strip_suffix(".ogg").unwrap_or(file_name);
-    let file = sqlx::query!(
-        r#"SELECT recording_session_id, user_id
+    let session_id = sqlx::query_scalar!(
+        r#"SELECT recording_session_id
            FROM audio_files
           WHERE guild_id = $1
             AND channel_id = $2
@@ -221,18 +168,8 @@ async fn recording_access(
         stem
     )
     .fetch_optional(pool.get_ref())
-    .await?;
-    if let Some(session_id) = file.as_ref().and_then(|file| file.recording_session_id) {
-        // A fragment is the session's.
-        let (session, guild) = authorize(pool, session_id, viewer).await?;
-        if source {
-            session.listed()?;
-        }
-        return Ok(guild);
-    }
-    let guild = GuildAccess::load(pool.get_ref(), guild_id, viewer, None).await?;
-    // A recording without a session holds its speaker's voice alone.
-    let speakers: Vec<i64> = file.map(|file| file.user_id).into_iter().collect();
-    guild.require_item(&speakers, [channel_id])?;
-    Ok(guild)
+    .await?
+    .ok_or(AppError::FileNotFound)?;
+    authorize(pool, session_id, viewer).await?;
+    Ok(())
 }

@@ -212,7 +212,6 @@ mod tests {
 
 #[derive(Debug)]
 struct SessionListing {
-    logical: bool,
     user_id: i64,
     starting_channel_id: i64,
     started_at_ms: i64,
@@ -241,10 +240,9 @@ fn session_access_level(journey: &HashSet<i64>, preview: &RolePreview) -> &'stat
 }
 
 /// One row of the recording tree query: a logical session joined to one of its
-/// fragments (or to none yet), or a legacy file without a session.
+/// fragments (or to none yet).
 struct ListingRow {
-    listing_id: i64,
-    logical: bool,
+    session_id: i64,
     user_id: i64,
     starting_channel_id: i64,
     state: String,
@@ -281,66 +279,29 @@ async fn get_session_tree(
 ) -> Result<Vec<Channels>, AppError> {
     let rows = sqlx::query_as!(
         ListingRow,
-        r#"WITH listed AS (
-            SELECT rs.id AS listing_id,
-                   TRUE AS logical,
-                   rs.user_id,
-                   rs.starting_channel_id,
-                   rs.state,
-                   (EXTRACT(EPOCH FROM rs.started_at) * 1000)::bigint AS started_at_ms,
-                   af.channel_id AS fragment_channel_id,
-                   af.file_name,
-                   af.segment_index,
-                   af.id AS audio_file_id,
-                   rs.deletion_requested_at IS NOT NULL AS removed,
-                   e.id AS erasure_id,
-                   e.state AS erasure_state,
-                   (EXTRACT(EPOCH FROM e.purge_at) * 1000)::bigint AS purge_at_ms,
-                   COALESCE(e.state = 'grace' AND e.hid_session
-                            AND NOT EXISTS (SELECT 1
-                                              FROM recording_deletion_jobs j
-                                             WHERE j.recording_session_id = rs.id),
-                            FALSE) AS playable
-              FROM recording_sessions rs
-              LEFT JOIN recording_erasures e
-                ON e.recording_session_id = rs.id AND e.state <> 'cancelled'
-              LEFT JOIN audio_files af ON af.recording_session_id = rs.id
-             WHERE rs.guild_id = $1
-               AND (rs.deletion_requested_at IS NULL OR rs.user_id = $2)
-            UNION ALL
-            SELECT -af.id AS listing_id,
-                   FALSE AS logical,
-                   af.user_id,
-                   af.channel_id AS starting_channel_id,
-                   CASE WHEN af.end_ts IS NULL THEN 'active' ELSE 'finalized' END AS state,
-                   COALESCE(af.start_ts, 0) AS started_at_ms,
-                   af.channel_id AS fragment_channel_id,
-                   af.file_name,
-                   0 AS segment_index,
-                   af.id AS audio_file_id,
-                   FALSE AS removed,
-                   NULL AS erasure_id,
-                   NULL AS erasure_state,
-                   NULL AS purge_at_ms,
-                   FALSE AS playable
-              FROM audio_files af
-             WHERE af.guild_id = $1 AND af.recording_session_id IS NULL
-        )
-        SELECT listing_id AS "listing_id!",
-               logical AS "logical!",
-               user_id AS "user_id!",
-               starting_channel_id AS "starting_channel_id!",
-               state AS "state!",
-               started_at_ms AS "started_at_ms!",
-               fragment_channel_id AS "fragment_channel_id?",
-               file_name AS "file_name?",
-               removed AS "removed!",
-               erasure_id AS "erasure_id?",
-               erasure_state AS "erasure_state?",
-               purge_at_ms AS "purge_at_ms?",
-               playable AS "playable!"
-          FROM listed
-         ORDER BY started_at_ms DESC, listing_id, segment_index NULLS LAST, audio_file_id"#,
+        r#"SELECT rs.id AS "session_id!",
+                  rs.user_id AS "user_id!",
+                  rs.starting_channel_id AS "starting_channel_id!",
+                  rs.state AS "state!",
+                  (EXTRACT(EPOCH FROM rs.started_at) * 1000)::bigint AS "started_at_ms!",
+                  af.channel_id AS "fragment_channel_id?",
+                  af.file_name AS "file_name?",
+                  rs.deletion_requested_at IS NOT NULL AS "removed!",
+                  e.id AS "erasure_id?",
+                  e.state AS "erasure_state?",
+                  (EXTRACT(EPOCH FROM e.purge_at) * 1000)::bigint AS "purge_at_ms?",
+                  COALESCE(e.state = 'grace' AND e.hid_session
+                           AND NOT EXISTS (SELECT 1
+                                             FROM recording_deletion_jobs j
+                                            WHERE j.recording_session_id = rs.id),
+                           FALSE) AS "playable!"
+             FROM recording_sessions rs
+             LEFT JOIN recording_erasures e
+               ON e.recording_session_id = rs.id AND e.state <> 'cancelled'
+             LEFT JOIN audio_files af ON af.recording_session_id = rs.id
+            WHERE rs.guild_id = $1
+              AND (rs.deletion_requested_at IS NULL OR rs.user_id = $2)
+            ORDER BY rs.started_at DESC, rs.id, af.segment_index NULLS LAST, af.id"#,
         guild_id,
         scope.own()
     )
@@ -361,8 +322,7 @@ async fn get_session_entry(
 ) -> Result<Option<Channels>, AppError> {
     let rows = sqlx::query_as!(
         ListingRow,
-        r#"SELECT rs.id AS "listing_id!",
-                  TRUE AS "logical!",
+        r#"SELECT rs.id AS "session_id!",
                   rs.user_id AS "user_id!",
                   rs.starting_channel_id AS "starting_channel_id!",
                   rs.state AS "state!",
@@ -401,13 +361,12 @@ async fn get_session_entry(
 fn assemble_tree(rows: Vec<ListingRow>, scope: &TreeScope) -> Vec<Channels> {
     let mut listings: HashMap<i64, SessionListing> = HashMap::new();
     for row in rows {
-        let listing_id = row.listing_id;
+        let session_id = row.session_id;
         let removal = row.removal();
         let fragment_channel_id = row.fragment_channel_id;
         let file_name = row.file_name;
         let starting_channel_id = row.starting_channel_id;
-        let entry = listings.entry(listing_id).or_insert(SessionListing {
-            logical: row.logical,
+        let entry = listings.entry(session_id).or_insert(SessionListing {
             user_id: row.user_id,
             starting_channel_id,
             started_at_ms: row.started_at_ms,
@@ -427,7 +386,7 @@ fn assemble_tree(rows: Vec<ListingRow>, scope: &TreeScope) -> Vec<Channels> {
     }
 
     let mut grouped: HashMap<i64, HashMap<i32, HashMap<i32, Vec<File>>>> = HashMap::new();
-    for (listing_id, listing) in listings {
+    for (session_id, listing) in listings {
         let audible: HashSet<i64> = if listing.channel_journey.is_empty() {
             HashSet::from([listing.starting_channel_id])
         } else {
@@ -458,9 +417,8 @@ fn assemble_tree(rows: Vec<ListingRow>, scope: &TreeScope) -> Vec<Channels> {
             TreeScope::Own(viewer) => {
                 if viewer.allows_item(&speakers, audible.iter().copied()) {
                     (None, false)
-                } else if listing.logical && viewer.redacts_item(&speakers, audible.iter().copied())
-                {
-                    // Only sessions: removing one is all a redacted entry offers.
+                } else if viewer.redacts_item(&speakers, audible.iter().copied()) {
+                    // Removing the session is all a redacted entry offers.
                     (None, true)
                 } else {
                     continue;
@@ -491,7 +449,7 @@ fn assemble_tree(rows: Vec<ListingRow>, scope: &TreeScope) -> Vec<Channels> {
                 file: file_name,
                 user_id: Some(listing.user_id.to_string()),
                 display_name: None,
-                recording_session_id: listing.logical.then(|| listing_id.to_string()),
+                recording_session_id: session_id.to_string(),
                 channel_journey: Some(
                     listing
                         .channel_journey

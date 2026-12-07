@@ -123,13 +123,6 @@ impl RecordingKey {
             .join(format!("{}{}.ogg", NO_SILENCE_PREFIX, self.stem))
     }
 
-    pub fn audio_url(&self) -> String {
-        format!(
-            "/api/audio/{}/{}/{:04}/{:02}/{}",
-            self.guild_id, self.channel_id, self.year, self.month, self.stem
-        )
-    }
-
     pub fn waveform_url(&self) -> String {
         format!(
             "/api/audio/waveform/{}/{}/{:04}/{:02}/{}",
@@ -296,9 +289,9 @@ mod tests {
     }
 
     #[test]
-    fn audio_url_pads_month() {
+    fn waveform_url_pads_month() {
         let k = RecordingKey::new(1, 2, 2026, 4, "s");
-        assert_eq!(k.audio_url(), "/api/audio/1/2/2026/04/s");
+        assert_eq!(k.waveform_url(), "/api/audio/waveform/1/2/2026/04/s");
     }
 
     #[test]

@@ -23,7 +23,6 @@ export interface ApplyContext {
 const GUILD_TAGS: ApiTag[] = [
 	"Recordings",
 	"LiveStems",
-	"LiveState",
 	"Clips",
 	"Stamps",
 	"RecordingOptOut",
@@ -118,7 +117,7 @@ function refreshSessions(
 		),
 	);
 	// Removed or restored, a session leaves or joins the removed list.
-	invalidate(ctx, guildId, ["LiveStems", "LiveState", "RemovedRecordings"]);
+	invalidate(ctx, guildId, ["LiveStems", "RemovedRecordings"]);
 
 	const state = ctx.getState();
 	const args = apiSlice.util
@@ -148,7 +147,6 @@ export function applyChanged(ctx: ApplyContext, message: ChangedMessage): void {
 				invalidate(ctx, guildId, [
 					"Recordings",
 					"LiveStems",
-					"LiveState",
 					"Clips",
 					"Stamps",
 					"RemovedRecordings",

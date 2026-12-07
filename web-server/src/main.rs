@@ -3,9 +3,7 @@ use std::error::Error;
 use web_server::http_metrics::HttpMetrics;
 use web_server::telemetry::{init_stderr_logging, init_telemetry};
 
-use web_server::audio::{
-    LiveIndexes, SilenceJobContainer, WaveformProgressContainer, spawn_cache_reaper,
-};
+use web_server::audio::{LiveIndexes, WaveformProgressContainer, spawn_cache_reaper};
 use web_server::auth::{AccessKeys, AuthMiddleware};
 use web_server::config::Config;
 use web_server::errors::api_not_found;
@@ -122,7 +120,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Periodically delete stale mix, silence-free and waveform caches.
     spawn_cache_reaper();
 
-    let silence_jobs = web::Data::new(SilenceJobContainer::default());
     let waveform_progress = web::Data::new(WaveformProgressContainer(RwLock::new(HashMap::new())));
     let live_indexes = web::Data::new(LiveIndexes::default());
     let agent_grpc_registry = web::Data::new(AgentGrpcRegistry::new(
@@ -231,7 +228,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .app_data(web::Data::new(discord_http_client.clone()))
             .app_data(web::Data::new(media_archive.clone()))
             .app_data(web::Data::new(deletion_policy))
-            .app_data(silence_jobs.clone())
             .app_data(waveform_progress.clone())
             .app_data(live_indexes.clone())
             .app_data(agent_grpc_registry.clone())

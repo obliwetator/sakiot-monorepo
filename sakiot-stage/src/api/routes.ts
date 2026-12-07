@@ -10,8 +10,6 @@ import type { paths } from "./openapi";
  */
 export const API_ROUTES = {
 	oauthStart: "/api/oauth/start",
-	removeSilence:
-		"/api/audio/remove-silence/{guild_id}/{channel_id}/{year}/{month}/{file_name}",
 	mediaJob: "/api/media-jobs/{job_id}",
 	mediaJobResult: "/api/media-jobs/{job_id}/result",
 	refresh: "/api/refresh",
@@ -43,19 +41,8 @@ export const API_ROUTES = {
 	clipPlay: "/api/audio/clips/{guild_id}/{clip_id}/play",
 	clipCompose: "/api/audio/clips/{guild_id}/compose",
 	clipComposeStatus: "/api/audio/clips/{guild_id}/compose/{clip_id}",
-	clipCreate:
-		"/api/audio/clips/create/{guild_id}/{channel_id}/{year}/{month}/{file_name}",
 	clipWaveform: "/api/audio/clips/waveform/{guild_id}/{clip_id}",
 	stamps: "/api/stamps/{guild_id}",
-	audio: "/api/audio/{guild_id}/{channel_id}/{year}/{month}/{file_name}",
-	recordingEvents:
-		"/api/audio/events/{guild_id}/{channel_id}/{year}/{month}/{stem}",
-	recordingWaveform:
-		"/api/audio/waveform/{guild_id}/{channel_id}/{year}/{month}/{file}",
-	liveState:
-		"/api/audio/live/{guild_id}/{channel_id}/{year}/{month}/{stem}/state",
-	livePlaylist:
-		"/api/audio/live/{guild_id}/{channel_id}/{year}/{month}/{stem}/playlist.m3u8",
 	guildCooldown: "/api/admin/guilds/{guild_id}/cooldown",
 	userOverrides: "/api/admin/guilds/{guild_id}/cooldown/overrides",
 	userOverride: "/api/admin/guilds/{guild_id}/cooldown/overrides/{user_id}",

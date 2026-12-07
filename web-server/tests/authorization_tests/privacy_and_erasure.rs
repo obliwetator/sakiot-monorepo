@@ -7,12 +7,12 @@ use sqlx::PgPool;
 use tokio::sync::RwLock;
 use web_server::admin::voice_settings::get_voice_settings;
 use web_server::audio::{
-    WaveformProgressContainer, create_session_clip, get_audio, get_current_month_permission,
-    get_live_stems, get_session_channel_mix, get_session_listing_entry, get_session_manifest,
+    WaveformProgressContainer, create_session_clip, get_current_month_permission, get_live_stems,
+    get_session_channel_mix, get_session_listing_entry, get_session_manifest,
 };
 use web_server::auth::AuthMiddleware;
 use web_server::clip_editor::compose_clip;
-use web_server::clips::{create_clip, get_clip, get_clips};
+use web_server::clips::{get_clip, get_clips};
 use web_server::permissions::Viewer;
 use web_server::recording_deletion::{
     DeletionPolicy, delete_recording, get_erasure, request_clip_erasure, request_session_erasure,
@@ -26,8 +26,7 @@ use crate::common::*;
 use crate::support;
 
 /// A member's own voice stays theirs in a channel they can no longer listen
-/// in: their sessions, recordings, clips and stamps are listed and playable
-/// there, while anyone else's, or one mixing in anyone else's voice, stays
+/// in: their sessions, clips and stamps are listed and playable there, while anyone else's, or one mixing in anyone else's voice, stays
 /// hidden. Hearing your own voice is not making something new of it:
 /// clipping it still takes `create_clips` there.
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
@@ -74,8 +73,7 @@ async fn a_members_own_voice_stays_theirs_in_a_channel_they_lost(
                 (file_name, guild_id, channel_id, user_id, year, month,
                  start_ts, end_ts, recording_session_id, segment_index)
              VALUES ($1 || '-first', $2, $3, $5, 1970, 1, 1000, 2000, $6, 0),
-                    ($1 || '-second', $2, $4, $5, 1970, 1, 2000, 3000, $6, 1),
-                    ($1 || '-alone', $2, $4, $5, 1970, 1, 5000, 6000, NULL, NULL)",
+                    ($1 || '-second', $2, $4, $5, 1970, 1, 2000, 3000, $6, 1)",
         )
         .bind(name)
         .bind(ALLOWED_GUILD_ID)
@@ -138,12 +136,10 @@ async fn a_members_own_voice_stays_theirs_in_a_channel_they_lost(
                     .service(get_current_month_permission)
                     .service(get_session_listing_entry)
                     .service(get_session_manifest)
-                    .service(get_audio)
                     .service(get_clips)
                     .service(get_clip)
                     .service(get_stamps)
                     .service(create_session_clip)
-                    .service(create_clip)
                     .service(compose_clip),
             ),
     )
@@ -161,10 +157,6 @@ async fn a_members_own_voice_stays_theirs_in_a_channel_they_lost(
     let tree = tree.to_string();
     assert!(tree.contains(&format!("\"{own_session}\"")), "{tree}");
     assert!(!tree.contains(&format!("\"{their_session}\"")), "{tree}");
-    assert!(
-        tree.contains("own-alone") && !tree.contains("theirs-alone"),
-        "{tree}"
-    );
     for (session_id, listed) in [(own_session, true), (their_session, false)] {
         let entry: serde_json::Value = test::call_and_read_body_json(
             &app,
@@ -180,14 +172,6 @@ async fn a_members_own_voice_stays_theirs_in_a_channel_they_lost(
         (format!("/api/audio/sessions/{own_session}/manifest"), true),
         (
             format!("/api/audio/sessions/{their_session}/manifest"),
-            false,
-        ),
-        (
-            format!("/api/audio/{ALLOWED_GUILD_ID}/{lost}/1970/1/own-alone"),
-            true,
-        ),
-        (
-            format!("/api/audio/{ALLOWED_GUILD_ID}/{lost}/1970/1/theirs-alone"),
             false,
         ),
         (
@@ -238,8 +222,7 @@ async fn a_members_own_voice_stays_theirs_in_a_channel_they_lost(
     );
 
     // Clipping the part of their session from the allowed channel gets past
-    // authorization; the part from the lost one, or their recording there,
-    // does not.
+    // authorization; the part from the lost one does not.
     for (uri, range, allowed) in [
         (
             format!("/api/audio/sessions/{own_session}/clips"),
@@ -249,11 +232,6 @@ async fn a_members_own_voice_stays_theirs_in_a_channel_they_lost(
         (
             format!("/api/audio/sessions/{own_session}/clips"),
             (1.0, 2.0),
-            false,
-        ),
-        (
-            format!("/api/audio/clips/create/{ALLOWED_GUILD_ID}/{lost}/1970/1/own-alone"),
-            (0.0, 1.0),
             false,
         ),
     ] {
@@ -790,10 +768,16 @@ async fn a_private_voice_is_heard_by_its_speaker_alone(
     .execute(&pool)
     .await?;
     sqlx::query(
-        "INSERT INTO audio_files
+        "WITH session AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+            VALUES ($1, $3, $2, $2, 'active', to_timestamp(1))
+            RETURNING id
+         )
+         INSERT INTO audio_files
             (file_name, guild_id, channel_id, user_id, year, month, start_ts,
-             recording_owner_instance_id, recorder_id)
-         VALUES ('live-voice', $1, $2, $3, 2026, 5, 1000, 'bot', 'recorder')",
+             recording_owner_instance_id, recorder_id, recording_session_id, segment_index)
+         SELECT 'live-voice', $1, $2, $3, 2026, 5, 1000, 'bot', 'recorder', id, 0 FROM session",
     )
     .bind(ALLOWED_GUILD_ID)
     .bind(ALLOWED_CHANNEL_ID)

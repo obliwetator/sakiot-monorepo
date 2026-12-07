@@ -109,7 +109,6 @@ fn recording_waveform(n: i64) -> MediaJobRequest {
         year: 2026,
         month: 10,
         file_name: format!("recording-{n}"),
-        silence_free: false,
     }
 }
 

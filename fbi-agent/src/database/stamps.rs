@@ -5,7 +5,7 @@ use crate::database::DbResult;
 #[derive(Debug, Clone, Copy, Eq, PartialEq, sqlx::FromRow)]
 pub struct ActiveStampRecording {
     pub audio_file_id: i64,
-    pub recording_session_id: Option<i64>,
+    pub recording_session_id: i64,
 }
 
 /// A `stamps` row to insert, as the stamp command assembles it.

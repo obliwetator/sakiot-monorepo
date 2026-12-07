@@ -17,8 +17,6 @@ export function TreeViewDays(props: {
 	const itemsEl = props.files.map((el) => (
 		<ItemsEl
 			file={el}
-			month_name={props.month_name}
-			year={props.year}
 			isLive={el.state === "active" || props.liveSet.has(el.file.slice(0, -4))}
 			key={el.file}
 		/>

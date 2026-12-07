@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use actix_web::body::MessageBody;
 use actix_web::http::StatusCode;
+use actix_web::web;
 use ogg::PacketWriteEndInfo::{EndPage, EndStream, NormalPacket};
 
 use super::*;
@@ -289,11 +290,12 @@ fn only_hls_skip_yes_asks_for_a_delta_update() {
     assert!(!query("_HLS_skip=NO").delta());
 }
 
-/// The playlist routes are wrapped in `Compress`; the segment route is not.
+/// The playlist route is wrapped in `Compress`; the segment route is not.
 /// Without a token the handlers answer 401, which is enough to see the
 /// middleware at work.
 #[actix_web::test]
 async fn playlists_are_gzipped_and_segments_are_not() {
+    use crate::audio::sessions::{session_live_playlist, session_live_segment};
     use actix_web::{App, test};
 
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -305,9 +307,8 @@ async fn playlists_are_gzipped_and_segments_are_not() {
             .app_data(web::Data::new(LiveIndexes::default()))
             .service(
                 web::scope("/api")
-                    .service(live_playlist)
-                    .service(live_state)
-                    .service(live_segment),
+                    .service(session_live_playlist)
+                    .service(session_live_segment),
             ),
     )
     .await;
@@ -327,11 +328,11 @@ async fn playlists_are_gzipped_and_segments_are_not() {
         }
     };
     assert_eq!(
-        encoding("/api/audio/live/1/2/2026/11/1700000000000-42/playlist.m3u8").await,
+        encoding("/api/audio/sessions/1/live/2/playlist.m3u8").await,
         Some("gzip".to_owned())
     );
     assert_eq!(
-        encoding("/api/audio/live/1/2/2026/11/1700000000000-42/seg_0.m4s").await,
+        encoding("/api/audio/sessions/1/live/2/seg_0.m4s").await,
         None
     );
 }

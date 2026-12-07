@@ -129,13 +129,7 @@ export function Stamps() {
 										<TableCell>{formatTimestamp(s.stamp_ts)}</TableCell>
 										<TableCell>
 											{playbackTarget ? (
-												<WithTooltip
-													tip={
-														playbackTarget.scope === "session"
-															? "Open complete logical session"
-															: "Open legacy physical fragment"
-													}
-												>
+												<WithTooltip tip="Open complete logical session">
 													<Button
 														variant="ghost"
 														size="sm"
@@ -179,11 +173,7 @@ export function Stamps() {
 													variant="ghost"
 													size="sm"
 													onPress={() =>
-														navigate(
-															playbackTarget?.scope === "session"
-																? playbackTarget.path
-																: sessionPath,
-														)
+														navigate(playbackTarget?.path ?? sessionPath)
 													}
 												>
 													{s.recording_session_id}

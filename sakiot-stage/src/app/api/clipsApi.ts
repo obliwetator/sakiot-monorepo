@@ -4,11 +4,10 @@ import {
 	type ApiSchema,
 	guildScoped,
 	JSON_BODY_HEADERS,
-	JSON_HEADERS,
 	jobTags,
 	withAsRole,
 } from "./baseApi";
-import type { CreateClipResponse, WaveformResponse } from "./recordingsApi";
+import type { WaveformResponse } from "./recordingsApi";
 
 export type PlayClipResponse = ApiSchema["PlayClipResponse"];
 export type ClipData = ApiSchema["ClipInfo"];
@@ -75,42 +74,6 @@ export const clipsEndpoints = (builder: ApiEndpointBuilder) => ({
 			method: "PUT",
 			headers: JSON_BODY_HEADERS,
 			body: { name },
-		}),
-		invalidatesTags: ["Clips"],
-	}),
-	createClip: builder.mutation<
-		CreateClipResponse,
-		{
-			guild_id: string;
-			channel_id: string;
-			year: string;
-			month: number;
-			file_name: string;
-			start: number;
-			end: number;
-			name?: string;
-		}
-	>({
-		query: ({
-			guild_id,
-			channel_id,
-			year,
-			month,
-			file_name,
-			start,
-			end,
-			name,
-		}) => ({
-			url: apiUrl(API_ROUTES.clipCreate, {
-				guild_id,
-				channel_id,
-				year,
-				month,
-				file_name,
-			}),
-			method: "POST",
-			headers: JSON_HEADERS,
-			body: { start, end, name },
 		}),
 		invalidatesTags: ["Clips"],
 	}),

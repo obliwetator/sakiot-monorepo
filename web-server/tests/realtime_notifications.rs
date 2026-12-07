@@ -176,21 +176,6 @@ async fn recordings_notify_displayed_changes_only(pool: PgPool) -> TestResult {
         .execute(&pool)
         .await?;
     assert_eq!(notifications.drain().await?, vec![session_event.clone(); 4]);
-
-    // A file without a logical session carries no identifiers.
-    sqlx::query(
-        "INSERT INTO audio_files (file_name, guild_id, channel_id, user_id, year, month)
-         VALUES ('legacy', $1, $2, $3, 2026, 10)",
-    )
-    .bind(GUILD)
-    .bind(CHANNEL)
-    .bind(USER)
-    .execute(&pool)
-    .await?;
-    assert_eq!(
-        notifications.drain().await?,
-        vec![json!({ "v": 1, "k": "recording", "g": GUILD.to_string() })]
-    );
     Ok(())
 }
 

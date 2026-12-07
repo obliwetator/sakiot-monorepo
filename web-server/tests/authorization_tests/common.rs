@@ -127,8 +127,16 @@ pub(crate) async fn seed_authorization_data(pool: &PgPool) -> Result<(), sqlx::E
     .execute(pool)
     .await?;
     sqlx::query!(
-        "INSERT INTO audio_files (file_name, guild_id, channel_id, user_id, year, month)
-         VALUES ('forbidden-rec', $1, $2, $3, 2026, 5)",
+        "WITH session AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+            VALUES ($1, $3, $2, $2, 'active', to_timestamp(1))
+            RETURNING id
+         )
+         INSERT INTO audio_files
+            (file_name, guild_id, channel_id, user_id, year, month, recording_session_id,
+             segment_index)
+         SELECT 'forbidden-rec', $1, $2, $3, 2026, 5, id, 0 FROM session",
         FORBIDDEN_GUILD_ID,
         FORBIDDEN_CHANNEL_ID,
         OTHER_USER_ID,

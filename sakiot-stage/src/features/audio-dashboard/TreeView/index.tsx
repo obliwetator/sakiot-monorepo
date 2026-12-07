@@ -92,16 +92,9 @@ export default function RecordingTree(
 
 	const data = channelsData ? transform_to_months(channelsData) : null;
 
-	// Resolve the current URL against the loaded tree. This handles both legacy
-	// physical-file routes and logical-session routes used by stamps.
+	// Resolve the current session route against the loaded tree.
 	const routeState = data
-		? audioTreeRouteState(data, {
-				channel_id: params.channel_id,
-				file_name: params.file_name,
-				month: params.month,
-				session_id: params.session_id,
-				year: params.year,
-			})
+		? audioTreeRouteState(data, { session_id: params.session_id })
 		: { expandedItems: [], selectedItemId: null };
 	const itemRoutes = data
 		? recordingTreeRoutes(data, params.guild_id ?? "")

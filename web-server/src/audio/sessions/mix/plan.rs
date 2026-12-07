@@ -101,7 +101,7 @@ pub(super) async fn build_mix_plan(
     let mut left_out = Vec::new();
     for candidate in inputs.candidates {
         let fragment = &candidate.fragment;
-        if fragment.recording_session_id == Some(access.session_id)
+        if fragment.recording_session_id == access.session_id
             || guild.allows_item(&[fragment.user_id], [fragment.channel_id])?
         {
             candidates.push(candidate);
@@ -114,7 +114,7 @@ pub(super) async fn build_mix_plan(
         .iter()
         .filter(|candidate| {
             scope == ChannelMixScope::AllRecordings
-                || candidate.fragment.recording_session_id != Some(access.session_id)
+                || candidate.fragment.recording_session_id != access.session_id
         })
         .map(|candidate| MixContributor {
             session_id: candidate.fragment.recording_session_id,
@@ -237,14 +237,12 @@ async fn load_mix_candidates(
                     AND af.reaped IS FALSE
                     AND EXISTS (SELECT 1 FROM live_audio_files live WHERE live.id = af.id)
                 ) AS "live!",
-                COALESCE(rs.state,
-                         CASE WHEN af.end_ts IS NULL THEN 'active' ELSE 'finalized' END) AS "session_state!"
+                rs.state AS session_state
            FROM audio_files af
-           LEFT JOIN recording_sessions rs ON rs.id = af.recording_session_id
+           JOIN recording_sessions rs ON rs.id = af.recording_session_id
           WHERE af.guild_id = $1
-            -- A removed or vanished session is no one's to hear.
-            AND (af.recording_session_id IS NULL
-                 OR (rs.id IS NOT NULL AND rs.deletion_requested_at IS NULL))
+            -- A removed session is no one's to hear.
+            AND rs.deletion_requested_at IS NULL
             AND ($2::bigint IS NULL OR af.user_id <> $2)
             AND af.start_ts IS NOT NULL
             AND af.start_ts < $4

@@ -60,20 +60,12 @@ pub(crate) struct JobAttempt<'a> {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MediaJobRequest {
-    RecordingSilence {
-        guild_id: i64,
-        channel_id: i64,
-        year: i32,
-        month: i32,
-        file_name: String,
-    },
     RecordingWaveform {
         guild_id: i64,
         channel_id: i64,
         year: i32,
         month: i32,
         file_name: String,
-        silence_free: bool,
     },
     ClipWaveform {
         guild_id: i64,
@@ -102,7 +94,6 @@ pub enum MediaJobRequest {
 impl MediaJobRequest {
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::RecordingSilence { .. } => "recording_silence",
             Self::RecordingWaveform { .. } => "recording_waveform",
             Self::ClipWaveform { .. } => "clip_waveform",
             Self::SessionWaveform { .. } => "session_waveform",

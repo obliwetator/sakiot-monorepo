@@ -5,12 +5,7 @@ import { LivePill } from "./LiveDot";
 import { parseFileName } from "./parseFileName";
 import { recordingTreeItemId } from "./treeNavigation";
 
-export function ItemsEl(props: {
-	file: IndividualFile;
-	year: number;
-	month_name: number;
-	isLive?: boolean;
-}) {
+export function ItemsEl(props: { file: IndividualFile; isLive?: boolean }) {
 	const { time, username: legacyUsername } = parseFileName(props.file.file);
 	const username = props.file.display_name ?? legacyUsername;
 	const title = props.file.channel_journey?.length
@@ -62,7 +57,7 @@ export function ItemsEl(props: {
 
 	return (
 		<TreeItem
-			id={recordingTreeItemId(props.file, props.year, props.month_name)}
+			id={recordingTreeItemId(props.file)}
 			className={
 				access === "hidden"
 					? "opacity-40"

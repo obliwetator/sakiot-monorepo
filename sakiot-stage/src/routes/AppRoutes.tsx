@@ -97,10 +97,6 @@ export const appRoutesElement = (
 					>
 						<Route index lazy={loadAudioRoute} />
 						<Route path="session/:session_id" lazy={loadAudioRoute} />
-						<Route
-							path=":channel_id/:year/:month/:file_name"
-							lazy={loadAudioRoute}
-						/>
 					</Route>
 					<Route
 						path="clips"

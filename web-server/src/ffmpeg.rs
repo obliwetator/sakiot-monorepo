@@ -243,4 +243,18 @@ mod tests {
         assert!(collector.output.len() <= MAX_ERROR_BYTES + 1);
         assert!(String::from_utf8_lossy(&collector.output).ends_with('\n'));
     }
+
+    #[test]
+    fn parses_only_usable_ffprobe_durations() {
+        assert_eq!(parse_probe_duration(b"2.006500\n"), Some(2.006500));
+        assert_eq!(parse_probe_duration(b"  12  "), Some(12.0));
+        for unusable in [&b""[..], b"N/A", b"0", b"-1", b"nan", b"inf", b"garbage"] {
+            assert_eq!(
+                parse_probe_duration(unusable),
+                None,
+                "{:?} must not be a duration",
+                String::from_utf8_lossy(unusable)
+            );
+        }
+    }
 }

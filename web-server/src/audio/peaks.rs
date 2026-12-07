@@ -12,14 +12,11 @@ use crate::errors::AppError;
 use crate::media_jobs::{JobAttempt, MediaJobRequest, MediaJobStatus};
 use crate::waveform::{PeakDensity, decode_and_publish, read_peaks, waveform_dat};
 
-use super::paths::{NO_SILENCE_PREFIX, no_silence_recording_path, recording_path};
-use super::serve::AudioQuery;
-use super::util::{file_exists, get_file_path_root, is_stale, is_valid_file_segment};
+use super::paths::recording_path;
+use super::util::{get_file_path_root, is_valid_file_segment};
 
 #[derive(Deserialize, Debug)]
 pub struct WaveformQuery {
-    /// Selects the silence-free waveform when true.
-    pub silence: Option<bool>,
     /// Explicit cache-busting retry token.
     pub t: Option<u64>,
 }
@@ -42,7 +39,6 @@ fn waveform_response(frames: &[FramePeak], growing: bool) -> HttpResponse {
         ("year" = i32, Path, description = "Recording year"),
         ("month" = u32, Path, description = "Recording month"),
         ("file" = String, Path, description = "Recording file name"),
-        ("silence" = Option<bool>, Query, description = "Serve the silence-free waveform when true"),
     ),
     responses(
         (status = 200, description = "Base64 waveform peaks, or `built: false` while a live recording has none"),
@@ -73,24 +69,6 @@ pub async fn get_waveform_data(
     .await?;
     let roots = DataRoots::from_env();
 
-    // The silence-free version is its own file, decoded for its peaks. They
-    // go stale when it is rendered again.
-    if query.silence == Some(true) {
-        let base = get_file_path_root(&no_silence_recording_path(), &path);
-        let input = format!("{base}/{NO_SILENCE_PREFIX}{}.ogg", path.4);
-        let peaks = roots.peaks_path(&format!("{NO_SILENCE_PREFIX}{}", path.4));
-        if !is_stale(&input, &peaks.to_string_lossy()).await
-            && let Some(frames) = read_peaks(&peaks).await?
-        {
-            return Ok(waveform_response(&frames, false));
-        }
-        if !file_exists(&input).await {
-            return Err(AppError::FileNotFound);
-        }
-        let version = format!("final-{}", query.t.unwrap_or_default());
-        return enqueue_recording_waveform(&pool, viewer, &path, true, &version).await;
-    }
-
     // The recorder writes a recording's peaks as it records.
     let end_ts = recording_end_ts(&pool, &path.4).await?;
     if let Some(frames) = read_peaks(&roots.peaks_path(&path.4)).await? {
@@ -103,13 +81,12 @@ pub async fn get_waveform_data(
         return Ok(HttpResponse::Ok().json(json!({ "progress": 0, "built": false })));
     };
     let version = format!("{end_ts}-{}", query.t.unwrap_or_default());
-    enqueue_recording_waveform(&pool, viewer, &path, false, &version).await
+    enqueue_recording_waveform(&pool, viewer, &path, &version).await
 }
 
-fn recording_waveform_resource(path: &(i64, i64, i32, i32, String), silence_free: bool) -> String {
-    let variant = if silence_free { "silence" } else { "original" };
+fn recording_waveform_resource(path: &(i64, i64, i32, i32, String)) -> String {
     format!(
-        "recording-waveform:{}/{}/{}/{}/{}:{variant}",
+        "recording-waveform:{}/{}/{}/{}/{}:original",
         path.0, path.1, path.2, path.3, path.4
     )
 }
@@ -127,7 +104,6 @@ async fn enqueue_recording_waveform(
     pool: &web::Data<Pool<Postgres>>,
     requester: crate::permissions::Viewer,
     path: &(i64, i64, i32, i32, String),
-    silence_free: bool,
     version: &str,
 ) -> Result<HttpResponse, AppError> {
     let request = MediaJobRequest::RecordingWaveform {
@@ -136,11 +112,9 @@ async fn enqueue_recording_waveform(
         year: path.2,
         month: path.3,
         file_name: path.4.clone(),
-        silence_free,
     };
-    let variant = if silence_free { "silence" } else { "original" };
-    let resource = recording_waveform_resource(path, silence_free);
-    let key = format!("waveform-{variant}-{}-{version}", path.4);
+    let resource = recording_waveform_resource(path);
+    let key = format!("waveform-original-{}-{version}", path.4);
     let status = crate::media_jobs::enqueue_rebuild(
         pool,
         Some(path.0),
@@ -153,7 +127,7 @@ async fn enqueue_recording_waveform(
     Ok(job_accepted(status))
 }
 
-/// Decodes a finished recording, or its silence-free version, into peaks.
+/// Decodes a finished recording into peaks.
 pub(crate) async fn run_recording_waveform_job(
     attempt: &JobAttempt<'_>,
     guild_id: i64,
@@ -161,42 +135,30 @@ pub(crate) async fn run_recording_waveform_job(
     year: i32,
     month: i32,
     file_name: &str,
-    silence_free: bool,
 ) -> Result<(Option<String>, Option<PathBuf>), AppError> {
     let path = (guild_id, channel_id, year, month, file_name.to_owned());
     let roots = DataRoots::from_env();
-    let (input, peaks) = if silence_free {
-        let base = get_file_path_root(&no_silence_recording_path(), &path);
-        (
-            PathBuf::from(format!("{base}/{NO_SILENCE_PREFIX}{file_name}.ogg")),
-            roots.peaks_path(&format!("{NO_SILENCE_PREFIX}{file_name}")),
-        )
-    } else {
-        let base = get_file_path_root(&recording_path(), &path);
-        let input = PathBuf::from(format!("{base}/{file_name}.ogg"));
-        let audio_file_id = crate::media_archive::recording_id(
-            attempt.pool,
-            guild_id,
-            channel_id,
-            year,
-            month,
-            file_name,
-        )
-        .await?
-        .ok_or(AppError::FileNotFound)?;
-        attempt
-            .media
-            .ensure_recording_local(attempt.pool, audio_file_id, &input)
-            .await?;
-        (input, roots.peaks_path(file_name))
-    };
+    let base = get_file_path_root(&recording_path(), &path);
+    let input = PathBuf::from(format!("{base}/{file_name}.ogg"));
+    let audio_file_id = crate::media_archive::recording_id(
+        attempt.pool,
+        guild_id,
+        channel_id,
+        year,
+        month,
+        file_name,
+    )
+    .await?
+    .ok_or(AppError::FileNotFound)?;
+    attempt
+        .media
+        .ensure_recording_local(attempt.pool, audio_file_id, &input)
+        .await?;
+    let peaks = roots.peaks_path(file_name);
     if !tokio::fs::try_exists(&input).await.unwrap_or(false) {
         return Err(AppError::FileNotFound);
     }
-    let url = format!(
-        "/api/audio/waveform/{guild_id}/{channel_id}/{year}/{month}/{file_name}{}",
-        if silence_free { "?silence=true" } else { "" }
-    );
+    let url = format!("/api/audio/waveform/{guild_id}/{channel_id}/{year}/{month}/{file_name}");
     decode_and_publish(attempt, &[(input, peaks)], &url).await?;
     Ok((Some(url), None))
 }
@@ -222,8 +184,8 @@ fn clip_waveform_key(clip_id: &str, input: &std::path::Path) -> String {
 }
 
 // A clip is its own trimmed, immutable .ogg — no live/end_ts logic. Its peaks
-// are decoded from the clip file, keyed by clip_id, mirroring the simple
-// silence-free path. On-disk existence is the cache (the file never changes).
+// are decoded from the clip file, keyed by clip_id. On-disk existence is the
+// cache (the file never changes).
 #[utoipa::path(
     get,
     path = "/api/audio/clips/waveform/{guild_id}/{clip_id}",
@@ -231,7 +193,6 @@ fn clip_waveform_key(clip_id: &str, input: &std::path::Path) -> String {
     params(
         ("guild_id" = i64, Path, description = "Discord guild id"),
         ("clip_id" = String, Path, description = "Clip id"),
-        ("silence" = Option<bool>, Query, description = "Serve the silence-free waveform when true"),
     ),
     responses(
         (status = 200, description = "Base64 waveform peaks"),
@@ -246,7 +207,7 @@ fn clip_waveform_key(clip_id: &str, input: &std::path::Path) -> String {
 #[get("/audio/clips/waveform/{guild_id}/{clip_id}")]
 pub async fn get_clip_waveform_data(
     path: web::Path<(i64, String)>,
-    query: web::Query<AudioQuery>,
+    query: web::Query<WaveformQuery>,
     pool: web::Data<Pool<Postgres>>,
     token: Option<web::ReqData<Token<Access>>>,
 ) -> Result<HttpResponse, AppError> {
@@ -282,7 +243,7 @@ pub async fn get_clip_waveform_data(
     let saved_file_name = row.saved_file_name.ok_or(AppError::ClipNotFound)?;
     let input_path = crate::media_archive::clip_local_path(&saved_file_name)?;
     // Prefix the cache/progress key so it never collides with recording stems
-    // ({ts}-{user_id}) or the silence-free (_no_silence_) key.
+    // ({ts}-{user_id}).
     let cache_key = clip_waveform_key(&clip_id, &input_path);
     if let Some(frames) = read_peaks(&DataRoots::from_env().peaks_path(&cache_key)).await? {
         return Ok(waveform_response(&frames, false));
@@ -341,8 +302,18 @@ mod tests {
         pool: PgPool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         sqlx::query!(
-            "INSERT INTO audio_files (file_name, guild_id, channel_id, user_id, year, month, end_ts)
-             VALUES ('live', 1, 2, 3, 2026, 10, NULL), ('ended', 1, 2, 3, 2026, 10, 5000)"
+            "WITH session AS (
+                INSERT INTO recording_sessions
+                    (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+                VALUES (1, 3, 2, 2, 'active', to_timestamp(1))
+                RETURNING id
+             )
+             INSERT INTO audio_files
+                (file_name, guild_id, channel_id, user_id, year, month, end_ts,
+                 recording_session_id, segment_index)
+             SELECT 'ended', 1, 2, 3, 2026, 10, 5000::bigint, id, 0 FROM session
+             UNION ALL
+             SELECT 'live', 1, 2, 3, 2026, 10, NULL, id, 1 FROM session"
         )
         .execute(&pool)
         .await?;

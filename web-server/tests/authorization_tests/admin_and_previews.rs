@@ -758,11 +758,27 @@ pub(crate) async fn seed_role_preview_data(pool: &PgPool) -> Result<(), sqlx::Er
     .execute(pool)
     .await?;
     sqlx::query(
-        "INSERT INTO audio_files
+        "WITH public_session AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+            VALUES ($1, $4, $2, $2, 'active', to_timestamp(1))
+            RETURNING id
+         ), private_session AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+            VALUES ($1, $4, $3, $3, 'active', to_timestamp(1))
+            RETURNING id
+         )
+         INSERT INTO audio_files
             (file_name, guild_id, channel_id, user_id, year, month, start_ts,
-             recording_owner_instance_id, recorder_id)
-         VALUES ('live-public', $1, $2, $4, 2026, 5, 1000, 'preview-bot', 'preview-recorder'),
-                ('live-private', $1, $3, $4, 2026, 5, 1000, 'preview-bot', 'preview-recorder')",
+             recording_owner_instance_id, recorder_id, recording_session_id, segment_index)
+         SELECT 'live-public', $1, $2, $4, 2026, 5, 1000, 'preview-bot', 'preview-recorder',
+                id, 0
+           FROM public_session
+         UNION ALL
+         SELECT 'live-private', $1, $3, $4, 2026, 5, 1000, 'preview-bot', 'preview-recorder',
+                id, 0
+           FROM private_session",
     )
     .bind(ALLOWED_GUILD_ID)
     .bind(ALLOWED_CHANNEL_ID)
@@ -1061,10 +1077,17 @@ async fn seed_stage_channel_data(pool: &PgPool) -> Result<i64, sqlx::Error> {
     .execute(pool)
     .await?;
     sqlx::query(
-        "INSERT INTO audio_files
+        "WITH session AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+            VALUES ($1, $3, $2, $2, 'active', to_timestamp(5))
+            RETURNING id
+         )
+         INSERT INTO audio_files
             (file_name, guild_id, channel_id, user_id, year, month, start_ts,
-             recording_owner_instance_id, recorder_id)
-         VALUES ('stage-live', $1, $2, $3, 2026, 5, 5000, 'stage-bot', 'stage-recorder')",
+             recording_owner_instance_id, recorder_id, recording_session_id, segment_index)
+         SELECT 'stage-live', $1, $2, $3, 2026, 5, 5000, 'stage-bot', 'stage-recorder', id, 0
+           FROM session",
     )
     .bind(ALLOWED_GUILD_ID)
     .bind(STAGE_CHANNEL_ID)

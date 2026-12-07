@@ -10,11 +10,7 @@ import {
 	withAsRole,
 } from "./baseApi";
 
-export type RemoveSilenceResponse =
-	| ApiSchema["RemoveSilenceResponse"]
-	| MediaJobStatus;
 export type CreateClipResponse = ApiSchema["CreateClipResponse"];
-export type VoiceEvent = ApiSchema["VoiceEventDto"];
 export type SessionManifest = ApiSchema["SessionManifestDto"];
 export type SessionSegment = ApiSchema["SessionSegmentDto"];
 export type SessionWaveformResponse = ApiSchema["SessionWaveformResponse"];
@@ -44,40 +40,6 @@ export interface WaveformResponse {
 }
 
 export const recordingsEndpoints = (builder: ApiEndpointBuilder) => ({
-	removeSilence: builder.mutation<
-		RemoveSilenceResponse,
-		{
-			guild_id: string;
-			channel_id: string;
-			year: string;
-			month: number;
-			file_name: string;
-			idempotency_key: string;
-		}
-	>({
-		query: ({
-			guild_id,
-			channel_id,
-			year,
-			month,
-			file_name,
-			idempotency_key,
-		}) => ({
-			url: apiUrl(API_ROUTES.removeSilence, {
-				guild_id,
-				channel_id,
-				year,
-				month,
-				file_name,
-			}),
-			method: "POST",
-			headers: {
-				Accept: "application/json",
-				"Content-Type": "application/json",
-				"Idempotency-Key": idempotency_key,
-			},
-		}),
-	}),
 	getCurrentGuildDirs: builder.query<
 		Channels[],
 		{ guild_id: string; as_role?: string }
@@ -197,106 +159,6 @@ export const recordingsEndpoints = (builder: ApiEndpointBuilder) => ({
 			providesTags: guildScoped("Stamps"),
 		},
 	),
-	checkSilenceFile: builder.query<
-		void,
-		{
-			guild_id: string;
-			channel_id: string;
-			year: string;
-			month: number;
-			file_name: string;
-		}
-	>({
-		query: ({ guild_id, channel_id, year, month, file_name }) => ({
-			url: `${apiUrl(API_ROUTES.audio, {
-				guild_id,
-				channel_id,
-				year,
-				month,
-				file_name: `${file_name}.ogg`,
-			})}?silence=true`,
-			method: "HEAD",
-		}),
-	}),
-	getRecordingEvents: builder.query<
-		VoiceEvent[],
-		{
-			guild_id: string;
-			channel_id: string;
-			year: string;
-			month: number;
-			file_name: string;
-			user_id?: string;
-		}
-	>({
-		query: ({ guild_id, channel_id, year, month, file_name, user_id }) => ({
-			url: `${apiUrl(API_ROUTES.recordingEvents, {
-				guild_id,
-				channel_id,
-				year,
-				month,
-				stem: file_name,
-			})}${user_id ? `?user_id=${user_id}` : ""}`,
-		}),
-	}),
-	getLiveState: builder.query<
-		{ live: boolean; started_at: number | null; ended_at: number | null },
-		{
-			guild_id: string;
-			channel_id: string;
-			year: string;
-			month: number;
-			file_name: string;
-		}
-	>({
-		query: ({ guild_id, channel_id, year, month, file_name }) => ({
-			url: apiUrl(API_ROUTES.liveState, {
-				guild_id,
-				channel_id,
-				year,
-				month,
-				stem: file_name,
-			}),
-		}),
-		providesTags: guildScoped("LiveState"),
-	}),
-	getWaveform: builder.query<
-		WaveformResponse,
-		{
-			guild_id: string;
-			channel_id: string;
-			year: string;
-			month: number;
-			file_name: string;
-			timestamp?: number;
-			silence?: boolean;
-		}
-	>({
-		query: ({
-			guild_id,
-			channel_id,
-			year,
-			month,
-			file_name,
-			timestamp,
-			silence,
-		}) => {
-			const qs = new URLSearchParams();
-			if (timestamp) qs.set("t", String(timestamp));
-			if (silence) qs.set("silence", "true");
-			const suffix = qs.toString() ? `?${qs}` : "";
-			return {
-				url: `${apiUrl(API_ROUTES.recordingWaveform, {
-					guild_id,
-					channel_id,
-					year,
-					month,
-					file: file_name,
-				})}${suffix}`,
-			};
-		},
-		providesTags: (result) => jobTags(result?.id),
-	}),
 	// Channel-mix source metadata already contains the canonical root-relative
 	// waveform URL. Keep those requests in RTK Query's cache too so the same
 	// physical source can be rendered in both the track and source rows without

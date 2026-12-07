@@ -6,18 +6,16 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::RwLock;
 use web_server::audio::{
-    LiveIndexes, SilenceJobContainer, WaveformProgressContainer, create_session_clip,
-    download_audio, download_session, generate_session_channel_mix, get_audio,
-    get_clip_waveform_data, get_current_month_permission, get_recording_events,
+    LiveIndexes, WaveformProgressContainer, create_session_clip, download_session,
+    generate_session_channel_mix, get_clip_waveform_data, get_current_month_permission,
     get_session_channel_mix, get_session_channel_mix_media, get_session_events,
     get_session_listing_entry, get_session_manifest, get_session_segment, get_session_silence_free,
     get_session_silence_free_waveform, get_session_silence_removal_status, get_session_waveform,
-    get_waveform_data, live_playlist, live_segment, live_state,
-    rebuild_session_silence_free_waveform, rebuild_session_waveform, remove_session_silence,
-    remove_silence, session_live_playlist, session_live_segment,
+    get_waveform_data, rebuild_session_silence_free_waveform, rebuild_session_waveform,
+    remove_session_silence, session_live_playlist, session_live_segment,
 };
 use web_server::auth::AuthMiddleware;
-use web_server::clips::{create_clip, delete as delete_clip, get_clip, get_clips, rename_clip};
+use web_server::clips::{delete as delete_clip, get_clip, get_clips, rename_clip};
 use web_server::permissions::Viewer;
 use web_server::stamps::get_stamps;
 
@@ -105,7 +103,6 @@ async fn one_inaccessible_fragment_denies_every_session_endpoint(
                 HashMap::new(),
             ))))
             .app_data(web::Data::new(LiveIndexes::default()))
-            .app_data(web::Data::new(SilenceJobContainer::default()))
             .service(
                 web::scope("/api")
                     .wrap(AuthMiddleware)
@@ -126,15 +123,7 @@ async fn one_inaccessible_fragment_denies_every_session_endpoint(
                     .service(session_live_playlist)
                     .service(session_live_segment)
                     .service(get_session_segment)
-                    .service(get_audio)
-                    .service(download_audio)
-                    .service(get_waveform_data)
-                    .service(get_recording_events)
-                    .service(remove_silence)
-                    .service(live_playlist)
-                    .service(live_state)
-                    .service(live_segment)
-                    .service(create_clip),
+                    .service(get_waveform_data),
             ),
     )
     .await;
@@ -154,25 +143,7 @@ async fn one_inaccessible_fragment_denies_every_session_endpoint(
         format!("/api/audio/sessions/{session_id}/live/{first_audio_id}/playlist.m3u8"),
         format!("/api/audio/sessions/{session_id}/live/{first_audio_id}/seg_00000.m4s"),
         format!(
-            "/api/audio/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment"
-        ),
-        format!(
-            "/api/download/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment"
-        ),
-        format!(
             "/api/audio/waveform/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment"
-        ),
-        format!(
-            "/api/audio/events/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment"
-        ),
-        format!(
-            "/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment/playlist.m3u8"
-        ),
-        format!(
-            "/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment/state"
-        ),
-        format!(
-            "/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment/seg_00000.m4s"
         ),
     ];
     for uri in forbidden_gets {
@@ -189,12 +160,6 @@ async fn one_inaccessible_fragment_denies_every_session_endpoint(
         format!("/api/audio/sessions/{session_id}/silence-free/waveform/rebuild"),
         format!("/api/audio/sessions/{session_id}/clips"),
         format!("/api/audio/sessions/{session_id}/remove-silence"),
-        format!(
-            "/api/audio/clips/create/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment"
-        ),
-        format!(
-            "/api/audio/remove-silence/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/session-allowed-fragment"
-        ),
     ] {
         let request = test::TestRequest::post()
             .uri(&uri)
@@ -230,20 +195,11 @@ async fn traversal_file_names_are_rejected_by_every_audio_handler(
                 HashMap::new(),
             ))))
             .app_data(web::Data::new(LiveIndexes::default()))
-            .app_data(web::Data::new(SilenceJobContainer::default()))
             .service(
                 web::scope("/api")
                     .wrap(AuthMiddleware)
-                    .service(get_audio)
-                    .service(download_audio)
                     .service(get_waveform_data)
-                    .service(get_clip_waveform_data)
-                    .service(get_recording_events)
-                    .service(remove_silence)
-                    .service(live_playlist)
-                    .service(live_state)
-                    .service(live_segment)
-                    .service(create_clip),
+                    .service(get_clip_waveform_data),
             ),
     )
     .await;
@@ -255,47 +211,14 @@ async fn traversal_file_names_are_rejected_by_every_audio_handler(
         "bad%27name",
         "bad%00name",
     ] {
-        let get_uris = [
-            format!("/api/audio/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}"),
-            format!("/api/download/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}"),
-            format!("/api/audio/waveform/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}"),
-            format!("/api/audio/events/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}"),
-            format!(
-                "/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}/playlist.m3u8"
-            ),
-            format!("/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}/state"),
-            format!(
-                "/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}/seg_00000.m4s"
-            ),
-        ];
-        for uri in get_uris {
-            let request = test::TestRequest::get()
-                .uri(&uri)
-                .insert_header(("Cookie", cookie.clone()))
-                .to_request();
-            let response = test::call_service(&app, request).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-        }
-
-        let post_uris = [
-            format!(
-                "/api/audio/remove-silence/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}"
-            ),
-            format!(
-                "/api/audio/clips/create/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}"
-            ),
-        ];
-        for uri in post_uris {
-            let request = test::TestRequest::post()
-                .uri(&uri)
-                .insert_header(("Cookie", cookie.clone()))
-                .insert_header(("X-CSRF-Token", CSRF))
-                .insert_header(("Idempotency-Key", "traversal-test"))
-                .set_json(json!({"start": 0.0, "end": 1.0}))
-                .to_request();
-            let response = test::call_service(&app, request).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
-        }
+        let uri =
+            format!("/api/audio/waveform/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/{name}");
+        let request = test::TestRequest::get()
+            .uri(&uri)
+            .insert_header(("Cookie", cookie.clone()))
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
     }
 
     // Clip ids are interpolated into derived-artifact paths too.
@@ -312,7 +235,7 @@ async fn traversal_file_names_are_rejected_by_every_audio_handler(
 }
 
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
-async fn both_timelines_show_when_the_bot_was_deafened(
+async fn the_session_timeline_shows_when_the_bot_was_deafened(
     pool: PgPool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     seed_authorization_data(&pool).await?;
@@ -362,41 +285,36 @@ async fn both_timelines_show_when_the_bot_was_deafened(
             .service(
                 web::scope("/api")
                     .wrap(AuthMiddleware)
-                    .service(get_session_events)
-                    .service(get_recording_events),
+                    .service(get_session_events),
             ),
     )
     .await;
 
-    for uri in [
-        format!("/api/audio/sessions/{session_id}/events"),
-        format!("/api/audio/events/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/1970/1/deafened-file"),
-    ] {
-        let request = test::TestRequest::get()
-            .uri(&uri)
-            .insert_header(("Cookie", cookie.clone()))
-            .to_request();
-        let events: serde_json::Value = test::call_and_read_body_json(&app, request).await;
-        let spans: Vec<_> = events
-            .as_array()
-            .ok_or("events are a list")?
-            .iter()
-            .map(|event| (event["event_type"].as_str(), event["offset_ms"].as_i64()))
-            .filter(|(event_type, _)| event_type.is_some_and(|name| name.starts_with("bot_")))
-            .collect();
-        assert_eq!(
-            spans,
-            [
-                (Some("bot_deafened"), Some(0)),
-                (Some("bot_undeafened"), Some(20_000))
-            ],
-            "{uri}"
-        );
-        assert!(
-            !events.to_string().contains(&actor_id.to_string()),
-            "who did it stays in the managers' log: {events}"
-        );
-    }
+    let uri = format!("/api/audio/sessions/{session_id}/events");
+    let request = test::TestRequest::get()
+        .uri(&uri)
+        .insert_header(("Cookie", cookie.clone()))
+        .to_request();
+    let events: serde_json::Value = test::call_and_read_body_json(&app, request).await;
+    let spans: Vec<_> = events
+        .as_array()
+        .ok_or("events are a list")?
+        .iter()
+        .map(|event| (event["event_type"].as_str(), event["offset_ms"].as_i64()))
+        .filter(|(event_type, _)| event_type.is_some_and(|name| name.starts_with("bot_")))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (Some("bot_deafened"), Some(0)),
+            (Some("bot_undeafened"), Some(20_000))
+        ],
+        "{uri}"
+    );
+    assert!(
+        !events.to_string().contains(&actor_id.to_string()),
+        "who did it stays in the managers' log: {events}"
+    );
     Ok(())
 }
 
@@ -879,7 +797,6 @@ async fn forbidden_cross_guild_requests_are_rejected(
             .app_data(web::Data::new(
                 web_server::media_archive::MediaArchive::disabled(),
             ))
-            .app_data(web::Data::new(SilenceJobContainer::default()))
             .app_data(web::Data::new(WaveformProgressContainer(RwLock::new(
                 HashMap::new(),
             ))))
@@ -887,15 +804,8 @@ async fn forbidden_cross_guild_requests_are_rejected(
             .service(
                 web::scope("/api")
                     .wrap(AuthMiddleware)
-                    .service(get_audio)
-                    .service(download_audio)
                     .service(get_waveform_data)
-                    .service(remove_silence)
-                    .service(live_playlist)
-                    .service(live_state)
-                    .service(live_segment)
                     .service(get_clips)
-                    .service(create_clip)
                     .service(rename_clip)
                     .service(get_clip)
                     .service(delete_clip)
@@ -905,12 +815,7 @@ async fn forbidden_cross_guild_requests_are_rejected(
     .await;
 
     let forbidden_gets = [
-        "/api/audio/2/200/2026/5/forbidden-rec.ogg",
-        "/api/download/2/200/2026/5/forbidden-rec.ogg",
         "/api/audio/waveform/2/200/2026/5/forbidden-rec",
-        "/api/audio/live/2/200/2026/5/forbidden-rec/playlist.m3u8",
-        "/api/audio/live/2/200/2026/5/forbidden-rec/state",
-        "/api/audio/live/2/200/2026/5/forbidden-rec/seg_00000.m4s",
         "/api/audio/clips/2",
         "/api/audio/clips/2/forbidden-clip",
         "/api/stamps/2",
@@ -925,24 +830,6 @@ async fn forbidden_cross_guild_requests_are_rejected(
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{uri}");
     }
-
-    let req = test::TestRequest::post()
-        .uri("/api/audio/remove-silence/2/200/2026/5/forbidden-rec")
-        .insert_header(("Cookie", cookie.clone()))
-        .insert_header(("X-CSRF-Token", CSRF))
-        .insert_header(("Idempotency-Key", "forbidden-test"))
-        .to_request();
-    let resp = test::call_service(&app, req).await;
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-
-    let req = test::TestRequest::post()
-        .uri("/api/audio/clips/create/2/200/2026/5/forbidden-rec")
-        .insert_header(("Cookie", cookie.clone()))
-        .insert_header(("X-CSRF-Token", CSRF))
-        .set_json(json!({"start": 0.0, "end": 2.0, "name": "forbidden"}))
-        .to_request();
-    let resp = test::call_service(&app, req).await;
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     let req = test::TestRequest::delete()
         .uri("/api/audio/clips/2/forbidden-clip")
@@ -994,51 +881,6 @@ async fn forbidden_cross_guild_requests_are_rejected(
     .await?;
     assert!(row.deleted_at.is_some());
 
-    Ok(())
-}
-
-/// A finalized recording with no end timestamp has an unknown end. Falling
-/// back to the start timestamp made it look zero seconds long.
-#[sqlx::test(migrations = "../sakiot-db/migrations")]
-async fn live_state_reports_no_end_for_a_finalized_recording_without_one(
-    pool: PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    seed_authorization_data(&pool).await?;
-    let stem = "no-end-timestamp";
-    sqlx::query(
-        "INSERT INTO audio_files
-            (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts)
-         VALUES ($1, $2, $3, $4, 2026, 5, 1000, NULL)",
-    )
-    .bind(stem)
-    .bind(ALLOWED_GUILD_ID)
-    .bind(ALLOWED_CHANNEL_ID)
-    .bind(USER_ID)
-    .execute(&pool)
-    .await?;
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(pool.clone()))
-            .app_data(web::Data::new(access_keys()))
-            .service(web::scope("/api").wrap(AuthMiddleware).service(live_state)),
-    )
-    .await;
-    let request = test::TestRequest::get()
-        .uri(&format!(
-            "/api/audio/live/{ALLOWED_GUILD_ID}/{ALLOWED_CHANNEL_ID}/2026/5/{stem}/state"
-        ))
-        .insert_header(("Cookie", access_cookie_value()?))
-        .to_request();
-    let response = test::call_service(&app, request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body: serde_json::Value = test::read_body_json(response).await;
-    assert_eq!(body["started_at"], json!(1000));
-    assert_eq!(
-        body["ended_at"],
-        serde_json::Value::Null,
-        "an unknown end must stay unknown, not become the start timestamp"
-    );
     Ok(())
 }
 

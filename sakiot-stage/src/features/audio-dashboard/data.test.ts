@@ -14,6 +14,7 @@ describe("transform_to_months", () => {
 							1: [
 								{
 									file: "a.ogg",
+									recording_session_id: "1",
 									user_id: "user-a",
 									display_name: "User A",
 								},
@@ -31,6 +32,7 @@ describe("transform_to_months", () => {
 							2: [
 								{
 									file: "b.ogg",
+									recording_session_id: "2",
 									user_id: "user-b",
 									display_name: "User B",
 								},
@@ -43,6 +45,7 @@ describe("transform_to_months", () => {
 							1: [
 								{
 									file: "c.ogg",
+									recording_session_id: "3",
 									user_id: "user-c",
 									display_name: "User C",
 								},
@@ -61,6 +64,7 @@ describe("transform_to_months", () => {
 						{
 							channel_id: "channel-b",
 							file: "b.ogg",
+							recording_session_id: "2",
 							user_id: "user-b",
 							display_name: "User B",
 						},
@@ -74,12 +78,14 @@ describe("transform_to_months", () => {
 						{
 							channel_id: "channel-a",
 							file: "a.ogg",
+							recording_session_id: "1",
 							user_id: "user-a",
 							display_name: "User A",
 						},
 						{
 							channel_id: "channel-b",
 							file: "c.ogg",
+							recording_session_id: "3",
 							user_id: "user-c",
 							display_name: "User C",
 						},

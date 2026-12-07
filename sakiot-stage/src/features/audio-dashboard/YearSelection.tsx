@@ -3,20 +3,10 @@ import React from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { useGetAuthDetailsQuery } from "../../app/apiSlice";
 import { isLoggedIn as hasLoggedInCookie } from "../../app/authedFetch";
-import { useAppSelector } from "../../app/hooks";
 import { isFormerMember } from "../../shared/permissions";
-import {
-	Button,
-	Drawer,
-	Tab,
-	TabList,
-	TabPanel,
-	Tabs,
-	useMediaQuery,
-} from "../../shared/ui";
+import { Button, Drawer, useMediaQuery } from "../../shared/ui";
 import { FormerMemberBanner } from "../members/FormerMemberBanner";
 import { ViewAsRoleBanner } from "../members/ViewAsRoleBanner";
-import { AudioInterface } from "./AudioInterface";
 import { LogicalSessionPlayer } from "./LogicalSessionPlayer";
 import RecordingTree from "./TreeView";
 import { VoicePresencePanel } from "./VoicePresencePanel";
@@ -25,12 +15,6 @@ export function YearSelection() {
 	const params = useParams();
 	const location = useLocation();
 	const isDesktop = useMediaQuery("(min-width: 900px)");
-
-	const hasSilence = useAppSelector((state) => state.hasSilence.value);
-	const [tab, setTab] = React.useState<"normal" | "silence">("normal");
-	// Silence tab only exists when a silence-free version is present; fall
-	// back to normal whenever it isn't (e.g. navigating to another file).
-	const activeTab = tab === "silence" && hasSilence ? "silence" : "normal";
 	const [treeOpen, setTreeOpen] = React.useState(false);
 	const { data: authData } = useGetAuthDetailsQuery(undefined, {
 		skip: !hasLoggedInCookie(),
@@ -105,52 +89,6 @@ export function YearSelection() {
 							key={params.session_id}
 							sessionId={params.session_id}
 						/>
-					) : params.year ? (
-						<Tabs
-							className="mb-2 min-h-9"
-							selectedKey={activeTab}
-							onSelectionChange={(value) => {
-								if (value === "normal" || value === "silence") setTab(value);
-							}}
-						>
-							<TabList aria-label="View">
-								<Tab className="min-h-9" id={"normal"}>
-									Normal
-								</Tab>
-								{hasSilence && (
-									<Tab className="min-h-9" id={"silence"}>
-										Silence-free
-									</Tab>
-								)}
-							</TabList>
-
-							<TabPanel
-								id="normal"
-								shouldForceMount
-								className="data-[inert]:hidden"
-							>
-								<AudioInterface
-									key={`${location.pathname}-nosilence`}
-									isClip={false}
-									userGuilds={userGuilds}
-									isSilence={false}
-								/>
-							</TabPanel>
-							{hasSilence && (
-								<TabPanel
-									id="silence"
-									shouldForceMount
-									className="data-[inert]:hidden"
-								>
-									<AudioInterface
-										key={`${location.pathname}-silence`}
-										isClip={false}
-										userGuilds={userGuilds}
-										isSilence={true}
-									/>
-								</TabPanel>
-							)}
-						</Tabs>
 					) : null}
 				</div>
 			</div>

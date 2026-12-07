@@ -66,7 +66,6 @@ export function useCrossTabLogin(): void {
 const PRIVATE_TAGS = [
 	"Recordings",
 	"LiveStems",
-	"LiveState",
 	"Clips",
 	"Stamps",
 	"RecordingOptOut",

@@ -5,11 +5,7 @@ import {
 } from "../../../Constants";
 
 export interface AudioTreeRouteParams {
-	channel_id?: string;
-	file_name?: string;
-	month?: string;
 	session_id?: string;
-	year?: string;
 }
 
 export interface AudioTreeRouteState {
@@ -21,49 +17,21 @@ interface RecordingTreeEntry {
 	expandedItems: string[];
 	file: IndividualFile;
 	itemId: string;
-	month: number;
-	year: number;
-}
-
-export function recordingFileStem(fileName: string): string {
-	return fileName.toLowerCase().endsWith(".ogg")
-		? fileName.slice(0, -4)
-		: fileName;
 }
 
 export function recordingFileDay(fileName: string): number {
 	return new Date(Number(fileName.slice(0, 13))).getDate();
 }
 
-export function recordingTreeItemId(
-	file: IndividualFile,
-	year: number,
-	month: number,
-): string {
-	const sessionId = file.recording_session_id?.trim();
-	if (sessionId) return `recording-session:${encodeURIComponent(sessionId)}`;
-
-	return [
-		"recording-file",
-		encodeURIComponent(file.channel_id ?? ""),
-		year,
-		month,
-		encodeURIComponent(recordingFileStem(file.file)),
-	].join(":");
+export function recordingTreeItemId(file: IndividualFile): string {
+	return `recording-session:${encodeURIComponent(file.recording_session_id)}`;
 }
 
 export function recordingTreeItemPath(
 	file: IndividualFile,
-	year: number,
-	month: number,
 	guildId: string,
-): string | null {
-	const root = `${PATH_PREFIX_FOR_LOGGED_USERS}/${encodeURIComponent(guildId)}/audio`;
-	const sessionId = file.recording_session_id?.trim();
-	if (sessionId) return `${root}/session/${encodeURIComponent(sessionId)}`;
-	if (!file.channel_id) return null;
-
-	return `${root}/${encodeURIComponent(file.channel_id)}/${year}/${month}/${encodeURIComponent(recordingFileStem(file.file))}`;
+): string {
+	return `${PATH_PREFIX_FOR_LOGGED_USERS}/${encodeURIComponent(guildId)}/audio/session/${encodeURIComponent(file.recording_session_id)}`;
 }
 
 function recordingEntries(data: Dirs[]): RecordingTreeEntry[] {
@@ -80,39 +48,12 @@ function recordingEntries(data: Dirs[]): RecordingTreeEntry[] {
 						`${directory.year}-${month}-${day}`,
 					],
 					file,
-					itemId: recordingTreeItemId(file, directory.year, month),
-					month,
-					year: directory.year,
+					itemId: recordingTreeItemId(file),
 				});
 			}
 		}
 	}
 	return entries;
-}
-
-function decoded(value: string): string {
-	try {
-		return decodeURIComponent(value);
-	} catch {
-		return value;
-	}
-}
-
-function physicalUrlExpansion(params: AudioTreeRouteParams): string[] | null {
-	const year = Number(params.year);
-	const month = Number(params.month);
-	const fileTimestamp = Number(params.file_name?.slice(0, 13));
-	if (
-		!params.file_name ||
-		!Number.isFinite(year) ||
-		!Number.isFinite(month) ||
-		!Number.isFinite(fileTimestamp)
-	) {
-		return null;
-	}
-
-	const day = new Date(fileTimestamp).getDate();
-	return [`${year}`, `${year}-${month}`, `${year}-${month}-${day}`];
 }
 
 // Expansion path to the topmost (newest) day actually present in the tree.
@@ -142,35 +83,15 @@ export function audioTreeRouteState(
 	data: Dirs[],
 	params: AudioTreeRouteParams,
 ): AudioTreeRouteState {
-	const entries = recordingEntries(data);
 	const sessionId = params.session_id?.trim();
-	let selected: RecordingTreeEntry | undefined;
-
-	if (sessionId) {
-		selected = entries.find(
-			(entry) => entry.file.recording_session_id?.trim() === sessionId,
-		);
-	} else if (params.file_name) {
-		const year = Number(params.year);
-		const month = Number(params.month);
-		const routeStems = new Set([
-			recordingFileStem(params.file_name),
-			recordingFileStem(decoded(params.file_name)),
-		]);
-		selected = entries.find(
-			(entry) =>
-				entry.year === year &&
-				entry.month === month &&
-				entry.file.channel_id === params.channel_id &&
-				routeStems.has(recordingFileStem(entry.file.file)),
-		);
-	}
+	const selected = sessionId
+		? recordingEntries(data).find(
+				(entry) => entry.file.recording_session_id === sessionId,
+			)
+		: undefined;
 
 	return {
-		expandedItems:
-			selected?.expandedItems ??
-			physicalUrlExpansion(params) ??
-			topmostTreeExpansion(data),
+		expandedItems: selected?.expandedItems ?? topmostTreeExpansion(data),
 		selectedItemId: selected?.itemId ?? null,
 	};
 }
@@ -181,13 +102,7 @@ export function recordingTreeRoutes(
 ): ReadonlyMap<string, string> {
 	const routes = new Map<string, string>();
 	for (const entry of recordingEntries(data)) {
-		const path = recordingTreeItemPath(
-			entry.file,
-			entry.year,
-			entry.month,
-			guildId,
-		);
-		if (path) routes.set(entry.itemId, path);
+		routes.set(entry.itemId, recordingTreeItemPath(entry.file, guildId));
 	}
 	return routes;
 }

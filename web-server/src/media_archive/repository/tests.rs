@@ -4,11 +4,18 @@ use super::*;
 
 async fn seed_sources(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO audio_files
-                (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts)
-             VALUES
-                ('media-finalized', 1, 10, 100, 2026, 7, 1000, 2000),
-                ('media-active', 1, 10, 100, 2026, 7, 3000, NULL)",
+        "WITH session AS (
+                INSERT INTO recording_sessions
+                    (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+                VALUES (1, 100, 10, 10, 'active', to_timestamp(1))
+                RETURNING id
+             )
+             INSERT INTO audio_files
+                (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts,
+                 recording_session_id, segment_index)
+             SELECT 'media-finalized', 1, 10, 100, 2026, 7, 1000, 2000::bigint, id, 0 FROM session
+             UNION ALL
+             SELECT 'media-active', 1, 10, 100, 2026, 7, 3000, NULL, id, 1 FROM session",
     )
     .execute(pool)
     .await?;
@@ -92,9 +99,17 @@ async fn reconciliation_skips_synthetic_load_test_media(
     seed_sources(&pool).await?;
     let synthetic = crate::synthetic::SYNTHETIC_ID_FLOOR + 1;
     sqlx::query(
-        "INSERT INTO audio_files
-                (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts)
-             VALUES ('synthetic-finalized', $1, $1, $1, 2026, 7, 1000, 2000)",
+        "WITH session AS (
+                INSERT INTO recording_sessions
+                    (guild_id, user_id, starting_channel_id, current_channel_id, state,
+                     started_at, ended_at)
+                VALUES ($1, $1, $1, $1, 'finalized', to_timestamp(1), to_timestamp(2))
+                RETURNING id
+             )
+             INSERT INTO audio_files
+                (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts,
+                 recording_session_id, segment_index)
+             SELECT 'synthetic-finalized', $1, $1, $1, 2026, 7, 1000, 2000, id, 0 FROM session",
     )
     .bind(synthetic)
     .execute(&pool)

@@ -28,7 +28,6 @@ const COMPILED_HOOKS = [
 	"../audio-dashboard/AudioEventTimeline.tsx",
 	"../audio-dashboard/ChannelMixPlayer.tsx",
 	"../audio-dashboard/LogicalSessionPlayer.tsx",
-	"../audio-dashboard/RangeSlider/useRangeSliderState.ts",
 	"../audio-dashboard/TreeView/index.tsx",
 	"../audio-dashboard/VoicePresencePanel.tsx",
 	"../audio-dashboard/useChannelMixDraft.ts",

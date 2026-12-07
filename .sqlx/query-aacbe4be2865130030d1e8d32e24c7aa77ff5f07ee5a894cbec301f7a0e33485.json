@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH session AS (\n            INSERT INTO recording_sessions\n                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)\n            VALUES ($1, $3, $2, $2, 'active', to_timestamp(1))\n            RETURNING id\n         )\n         INSERT INTO audio_files\n            (file_name, guild_id, channel_id, user_id, year, month, recording_session_id,\n             segment_index)\n         SELECT 'forbidden-rec', $1, $2, $3, 2026, 5, id, 0 FROM session",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aacbe4be2865130030d1e8d32e24c7aa77ff5f07ee5a894cbec301f7a0e33485"
+}

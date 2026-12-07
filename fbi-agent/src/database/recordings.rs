@@ -143,24 +143,22 @@ pub async fn mark_recording_setup_failed(
         expected: 1,
         actual: 0,
     })?;
-    if let Some(recording_session_id) = row.recording_session_id {
-        crate::database::logical_recordings::insert_fragment_close_event(
-            &mut tx,
-            recording_session_id,
-            row.end_ts.unwrap_or(0),
-            row.channel_id,
-            audio_file_id,
-            row.segment_index,
-            "setup_failed",
-        )
-        .await?;
-        crate::database::logical_recordings::finalize_setup_failed_session(
-            &mut tx,
-            recording_session_id,
-            row.end_ts.unwrap_or(0),
-        )
-        .await?;
-    }
+    crate::database::logical_recordings::insert_fragment_close_event(
+        &mut tx,
+        row.recording_session_id,
+        row.end_ts.unwrap_or(0),
+        row.channel_id,
+        audio_file_id,
+        row.segment_index,
+        "setup_failed",
+    )
+    .await?;
+    crate::database::logical_recordings::finalize_setup_failed_session(
+        &mut tx,
+        row.recording_session_id,
+        row.end_ts.unwrap_or(0),
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -194,18 +192,16 @@ pub async fn finalize_recording(
         expected: 1,
         actual: 0,
     })?;
-    if let Some(recording_session_id) = row.recording_session_id {
-        crate::database::logical_recordings::insert_fragment_close_event(
-            &mut tx,
-            recording_session_id,
-            row.end_ts.unwrap_or(0),
-            row.channel_id,
-            audio_file_id,
-            row.segment_index,
-            finalize_reason_name(finalize_reason_id),
-        )
-        .await?;
-    }
+    crate::database::logical_recordings::insert_fragment_close_event(
+        &mut tx,
+        row.recording_session_id,
+        row.end_ts.unwrap_or(0),
+        row.channel_id,
+        audio_file_id,
+        row.segment_index,
+        finalize_reason_name(finalize_reason_id),
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }

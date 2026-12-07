@@ -35,10 +35,9 @@ pub(super) async fn participant_metadata(
                 session_ids: Vec::new(),
                 source_count: 0,
             });
-        if let Some(session_id) = contributor.session_id
-            && !entry.session_ids.contains(&session_id.to_string())
-        {
-            entry.session_ids.push(session_id.to_string());
+        let session_id = contributor.session_id.to_string();
+        if !entry.session_ids.contains(&session_id) {
+            entry.session_ids.push(session_id);
         }
         entry.source_count = entry.source_count.saturating_add(1);
     }
@@ -119,31 +118,21 @@ pub(super) fn source_segment(
         source.month as u32,
         source.file_name.clone(),
     );
-    let (media_url, hls_playlist_url) = match source.recording_session_id {
-        Some(session_id) => (
-            format!(
-                "/api/audio/sessions/{session_id}/segments/{}",
-                source.audio_file_id
-            ),
-            format!(
-                "/api/audio/sessions/{session_id}/live/{}/playlist.m3u8",
-                source.audio_file_id
-            ),
-        ),
-        None => (
-            key.audio_url(),
-            format!(
-                "/api/audio/live/{}/{}/{:04}/{:02}/{}/playlist.m3u8",
-                key.guild_id, key.channel_id, key.year, key.month, key.stem
-            ),
-        ),
-    };
+    let session_id = source.recording_session_id;
+    let media_url = format!(
+        "/api/audio/sessions/{session_id}/segments/{}",
+        source.audio_file_id
+    );
+    let hls_playlist_url = format!(
+        "/api/audio/sessions/{session_id}/live/{}/playlist.m3u8",
+        source.audio_file_id
+    );
     let start_ms = source.overlap_start_ms.saturating_sub(anchor_started_at_ms);
     let end_ms = source.overlap_end_ms.saturating_sub(anchor_started_at_ms);
     ChannelMixSourceSegment {
         id: format!("{}:{}", source.audio_file_id, source.overlap_start_ms),
         audio_file_id: source.audio_file_id.to_string(),
-        recording_session_id: source.recording_session_id.map(|id| id.to_string()),
+        recording_session_id: session_id.to_string(),
         start_ms,
         end_ms,
         source_offset_ms: source

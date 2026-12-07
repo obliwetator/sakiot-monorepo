@@ -49,8 +49,8 @@ export function prefersNativeHls(audio: HTMLAudioElement): boolean {
  *   reaches (`null` before it lists a segment); the native path relies on
  *   the caller's own `loadedmetadata`/`canplay` listeners.
  * - `unlimitedMaxLatency` — disables hls.js's max-live-latency enforcement
- *   for callers that manage drift themselves (segmented session and the
- *   live AudioInterface); channel mix keeps hls.js defaults.
+ *   for callers that manage drift themselves (the segmented session);
+ *   channel mix keeps hls.js defaults.
  * - `startPositionSeconds` — where hls.js starts loading, kept
  *   `LIVE_EDGE_MARGIN_SECONDS` behind the end of a live playlist, since
  *   hls.js cannot load past it. Live playlists otherwise start at the live

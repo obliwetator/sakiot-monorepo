@@ -195,10 +195,7 @@ async fn stamp_creation_persists_fragment_and_logical_session(
     .await?
     .expect("active recording");
     assert_eq!(active.audio_file_id, handle.audio_file_id);
-    assert_eq!(
-        active.recording_session_id,
-        Some(handle.recording_session_id)
-    );
+    assert_eq!(active.recording_session_id, handle.recording_session_id);
 
     let stamp_id = stamps::create_stamp(
         &pool,
@@ -210,7 +207,7 @@ async fn stamp_creation_persists_fragment_and_logical_session(
             stamp_ts: now.timestamp_millis(),
             offset_ms: -5_000,
             audio_file_id: Some(active.audio_file_id),
-            recording_session_id: active.recording_session_id,
+            recording_session_id: Some(active.recording_session_id),
             note: Some("test stamp"),
         },
     )
@@ -730,22 +727,22 @@ async fn logical_recording_migration_backfills_one_session_per_file(
         ]
     );
 
-    // Nullable link remains accepted for old draining writers during phase one.
-    sqlx::query(
+    // The link stayed nullable only while older writers drained; every
+    // recording now needs a session.
+    let sessionless = sqlx::query(
         "INSERT INTO audio_files
             (file_name, guild_id, channel_id, user_id, year, month)
          VALUES ('rolling-old-writer', 1, 10, 100, 2026, 7)",
     )
     .execute(&pool)
-    .await?;
-    let nullable_link: Option<i64> = sqlx::query_scalar(
-        "SELECT recording_session_id
-           FROM audio_files
-          WHERE file_name = 'rolling-old-writer'",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(nullable_link, None);
+    .await;
+    assert!(
+        matches!(
+            &sessionless,
+            Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23502")
+        ),
+        "a recording without a session must be refused: {sessionless:?}"
+    );
 
     let (fk_validated, index_exists): (bool, bool) = sqlx::query_as(
         "SELECT
@@ -756,7 +753,7 @@ async fn logical_recording_migration_backfills_one_session_per_file(
     )
     .fetch_one(&pool)
     .await?;
-    assert!(!fk_validated);
+    assert!(fk_validated);
     assert!(index_exists);
     Ok(())
 }
@@ -886,10 +883,19 @@ async fn clip_speakers_migration_backfills_each_kind_of_clip(
     )
     .fetch_one(&pool)
     .await?;
+    // The recording's own session: every recording has one.
     sqlx::query(
-        "INSERT INTO audio_files
-            (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts)
-         VALUES ('1000-200.ogg', 1, 10, 300, 1970, 1, 1000, 2000)",
+        "WITH speaker AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state,
+                 started_at, ended_at, end_reason, last_segment_index)
+            VALUES (1, 300, 10, 10, 'finalized', to_timestamp(1), to_timestamp(2), 'test', 0)
+            RETURNING id
+         )
+         INSERT INTO audio_files
+            (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts,
+             recording_session_id, segment_index)
+         SELECT '1000-200.ogg', 1, 10, 300, 1970, 1, 1000, 2000, id, 0 FROM speaker",
     )
     .execute(&pool)
     .await?;
@@ -1052,11 +1058,18 @@ async fn media_archive_migration_backfills_finalized_recordings_and_saved_clips(
     );
     prior.run(&pool).await?;
     sqlx::query(
-        "INSERT INTO audio_files
-            (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts)
-         VALUES
-            ('archive-finalized', 1, 10, 100, 2026, 7, 1000, 2000),
-            ('archive-active', 1, 10, 100, 2026, 7, 3000, NULL)",
+        "WITH session AS (
+            INSERT INTO recording_sessions
+                (guild_id, user_id, starting_channel_id, current_channel_id, state, started_at)
+            VALUES (1, 100, 10, 10, 'active', to_timestamp(1))
+            RETURNING id
+         )
+         INSERT INTO audio_files
+            (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts,
+             recording_session_id, segment_index)
+         SELECT 'archive-finalized', 1, 10, 100, 2026, 7, 1000, 2000::bigint, id, 0 FROM session
+         UNION ALL
+         SELECT 'archive-active', 1, 10, 100, 2026, 7, 3000, NULL, id, 1 FROM session",
     )
     .execute(&pool)
     .await?;

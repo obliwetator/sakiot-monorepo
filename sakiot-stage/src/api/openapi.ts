@@ -276,22 +276,6 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
-	"/api/audio/clips/create/{guild_id}/{channel_id}/{year}/{month}/{file_name}": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get?: never;
-		put?: never;
-		post: operations["create_clip"];
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
 	"/api/audio/clips/waveform/{guild_id}/{clip_id}": {
 		parameters: {
 			query?: never;
@@ -382,94 +366,6 @@ export interface paths {
 		get?: never;
 		put?: never;
 		post: operations["play_clip"];
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	"/api/audio/events/{guild_id}/{channel_id}/{year}/{month}/{stem}": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		/**
-		 * Voice state events (mute/deafen/etc.) overlapping the recording window for
-		 *     `{stem}`, and when the bot was deafened. Frontend uses `offset_ms` against the audio element's currentTime
-		 *     to render markers / current-state badges on the timeline.
-		 * @description Bounds: [start_ts, COALESCE(end_ts, now())]. start_ts/end_ts are stored as
-		 *     epoch-ms BIGINTs on `audio_files`; voice_state_events.occurred_at is
-		 *     TIMESTAMPTZ — converted via `to_timestamp(ms / 1000.0)` for the range scan.
-		 */
-		get: operations["get_recording_events"];
-		put?: never;
-		post?: never;
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	"/api/audio/live/{guild_id}/{channel_id}/{year}/{month}/{stem}/playlist.m3u8": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get: operations["live_playlist"];
-		put?: never;
-		post?: never;
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	"/api/audio/live/{guild_id}/{channel_id}/{year}/{month}/{stem}/state": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get: operations["live_state"];
-		put?: never;
-		post?: never;
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	"/api/audio/live/{guild_id}/{channel_id}/{year}/{month}/{stem}/{seg}": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get: operations["live_segment"];
-		put?: never;
-		post?: never;
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	"/api/audio/remove-silence/{guild_id}/{channel_id}/{year}/{month}/{file_name}": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get?: never;
-		put?: never;
-		post: operations["remove_silence"];
 		delete?: never;
 		options?: never;
 		head?: never;
@@ -732,22 +628,6 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
-	"/api/audio/{guild_id}/{channel_id}/{year}/{month}/{file_name}": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get: operations["get_audio"];
-		put?: never;
-		post?: never;
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
 	"/api/current/{guild_id}": {
 		parameters: {
 			query?: never;
@@ -831,22 +711,6 @@ export interface paths {
 			cookie?: never;
 		};
 		get: operations["discord_login"];
-		put?: never;
-		post?: never;
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	"/api/download/{guild_id}/{channel_id}/{year}/{month}/{file_name}": {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get: operations["download_audio"];
 		put?: never;
 		post?: never;
 		delete?: never;
@@ -1463,7 +1327,7 @@ export interface components {
 			id: string;
 			live: boolean;
 			media_url: string;
-			recording_session_id?: string | null;
+			recording_session_id: string;
 			/** Format: int64 */
 			source_duration_ms: number;
 			/** Format: int64 */
@@ -1667,6 +1531,7 @@ export interface components {
 			/** Format: int32 */
 			cooldown_seconds: number;
 		};
+		/** @description What creating a clip answers. */
 		CreateClipResponse: {
 			file: string;
 			id: string;
@@ -1770,7 +1635,7 @@ export interface components {
 			channel_journey?: string[] | null;
 			display_name?: string | null;
 			file: string;
-			recording_session_id?: string | null;
+			recording_session_id: string;
 			/**
 			 * @description The session's speaker keeps their recordings private, so only who
 			 *     spoke, where and when are shown: no audio, waveform, live stream,
@@ -1884,7 +1749,7 @@ export interface components {
 						channel_journey?: string[] | null;
 						display_name?: string | null;
 						file: string;
-						recording_session_id?: string | null;
+						recording_session_id: string;
 						/**
 						 * @description The session's speaker keeps their recordings private, so only who
 						 *     spoke, where and when are shown: no audio, waveform, live stream,
@@ -2186,10 +2051,6 @@ export interface components {
 		};
 		/** @enum {string} */
 		RemovalReason: "manager" | "retention";
-		RemoveSilenceResponse: {
-			message: string;
-			url: string;
-		};
 		RemovedRecording: {
 			/**
 			 * @description The channel it started in.
@@ -2516,7 +2377,6 @@ export interface components {
 		StampInfo: {
 			/** Format: int64 */
 			audio_file_id?: number | null;
-			audio_url?: string | null;
 			/** @example 146638124288704513 */
 			channel_id: string;
 			channel_name?: string | null;
@@ -2549,7 +2409,6 @@ export interface components {
 			target_name?: string | null;
 			/** @example 146638124288704513 */
 			target_user_id: string;
-			waveform_url?: string | null;
 			/** Format: int32 */
 			year?: number | null;
 		};
@@ -2560,13 +2419,6 @@ export interface components {
 			silence_free?: boolean | null;
 			/** Format: float */
 			start?: number | null;
-		};
-		StateResponse: {
-			/** Format: int64 */
-			ended_at?: number | null;
-			live: boolean;
-			/** Format: int64 */
-			started_at?: number | null;
 		};
 		/** @enum {string} */
 		SubjectKind: "everyone" | "role" | "user";
@@ -2595,14 +2447,6 @@ export interface components {
 		VoiceChannel: {
 			id: string;
 			name: string;
-		};
-		VoiceEventDto: {
-			channel_id?: string | null;
-			event_type: string;
-			/** Format: int64 */
-			offset_ms: number;
-			/** @description Null for an event about the bot. */
-			user_id?: string | null;
 		};
 		VoicePresence: {
 			/**
@@ -3884,83 +3728,9 @@ export interface operations {
 			};
 		};
 	};
-	create_clip: {
-		parameters: {
-			query?: never;
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file stem */
-				file_name: string;
-			};
-			cookie?: never;
-		};
-		requestBody: {
-			content: {
-				"application/json": components["schemas"]["StartEnd"];
-			};
-		};
-		responses: {
-			/** @description Clip created */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["CreateClipResponse"];
-				};
-			};
-			/** @description Invalid clip request */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
 	get_clip_waveform_data: {
 		parameters: {
-			query?: {
-				/** @description Serve the silence-free waveform when true */
-				silence?: boolean;
-			};
+			query?: never;
 			header?: never;
 			path: {
 				/** @description Discord guild id */
@@ -4492,409 +4262,6 @@ export interface operations {
 				};
 			};
 			/** @description The bot could not be reached */
-			503: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	get_recording_events: {
-		parameters: {
-			query?: {
-				/** @description Optional user id filter */
-				user_id?: number;
-			};
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file stem */
-				stem: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description Voice events for recording */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["VoiceEventDto"][];
-				};
-			};
-			/** @description Invalid request */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Recording not found */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	live_playlist: {
-		parameters: {
-			query?: {
-				/**
-				 * @description `YES` asks for a delta update, which lists only the last 24 seconds
-				 *     of a live playlist.
-				 */
-				_HLS_skip?: string | null;
-			};
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file stem */
-				stem: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description HLS playlist of the recording so far, built from its file; live and empty until its first audio is written, and ended once it is complete */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/vnd.apple.mpegurl": unknown;
-				};
-			};
-			/** @description Invalid stem, or the recording is not Opus */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description The recording's file is not on this server */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	live_state: {
-		parameters: {
-			query?: never;
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file stem */
-				stem: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description Live recording state */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["StateResponse"];
-				};
-			};
-			/** @description Invalid stem */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	live_segment: {
-		parameters: {
-			query?: never;
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file stem */
-				stem: string;
-				/** @description `init.mp4`, or a media segment `seg_{n}.m4s` the playlist lists */
-				seg: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description fMP4 initialization or media segment, built from the recording's file */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"audio/mp4": unknown;
-				};
-			};
-			/** @description Invalid stem or segment name, or the recording is not Opus */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description The playlist does not list that segment, or the recording's file is not on this server */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error, such as a damaged page in the recording */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	remove_silence: {
-		parameters: {
-			query?: never;
-			header: {
-				/** @description Idempotency key for processing request */
-				"Idempotency-Key": string;
-			};
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file stem */
-				file_name: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description Silence-free file already exists */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["RemoveSilenceResponse"];
-				};
-			};
-			/** @description Silence removal durably queued */
-			202: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["MediaJobStatus"];
-				};
-			};
-			/** @description Invalid file name or missing idempotency key */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Idempotency key reused for another request */
-			409: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Concurrent processing state unavailable */
 			503: {
 				headers: {
 					[name: string]: unknown;
@@ -5992,10 +5359,7 @@ export interface operations {
 	};
 	get_waveform_data: {
 		parameters: {
-			query?: {
-				/** @description Serve the silence-free waveform when true */
-				silence?: boolean;
-			};
+			query?: never;
 			header?: never;
 			path: {
 				/** @description Discord guild id */
@@ -6038,85 +5402,6 @@ export interface operations {
 			};
 			/** @description Missing or invalid access token */
 			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Recording not found */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	get_audio: {
-		parameters: {
-			query?: {
-				/** @description Serve the silence-free variant when true */
-				silence?: boolean;
-			};
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file name */
-				file_name: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description Recording audio */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"audio/ogg": unknown;
-				};
-			};
-			/** @description Invalid file name */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
 				headers: {
 					[name: string]: unknown;
 				};
@@ -6453,85 +5738,6 @@ export interface operations {
 			};
 			/** @description Discord rejected the authorization code */
 			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-		};
-	};
-	download_audio: {
-		parameters: {
-			query?: {
-				/** @description Serve the silence-free variant when true */
-				silence?: boolean;
-			};
-			header?: never;
-			path: {
-				/** @description Discord guild id */
-				guild_id: number;
-				/** @description Discord channel id */
-				channel_id: number;
-				/** @description Recording year */
-				year: number;
-				/** @description Recording month */
-				month: number;
-				/** @description Recording file name */
-				file_name: string;
-			};
-			cookie?: never;
-		};
-		requestBody?: never;
-		responses: {
-			/** @description Recording audio as a download */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"audio/ogg": unknown;
-				};
-			};
-			/** @description Invalid file name */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing or invalid access token */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Missing channel permission */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					"application/json": components["schemas"]["ApiError"];
-				};
-			};
-			/** @description Recording not found */
-			404: {
 				headers: {
 					[name: string]: unknown;
 				};
