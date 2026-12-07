@@ -24,8 +24,9 @@ user deploys all of them and runs production.
 | cache | `/var/cache/sakiot` | `/var/cache/sakiot-staging` | `/var/cache/sakiot-preview-<slot>` |
 | frontend docroot | `/var/www/patrykstyla.com` | `/var/www/staging.patrykstyla.com` | `/var/www/<slot>.preview.patrykstyla.com` |
 
-The instances share the Cargo target directory, `/var/cache/sakiot/promotions`
-and the SQLx test master database. The same `ops/sakiot-deploy` binary serves
+Production and staging share the Cargo target directory and
+`/var/cache/sakiot/promotions`; every instance shares the SQLx test master
+database. Previews build nothing on the VPS (see [Preview slots](#preview-slots)). The same `ops/sakiot-deploy` binary serves
 every target, driven by the env file plus `SAKIOT_WEB_UNIT` and
 `SAKIOT_BOT_UNIT_PREFIX`.
 
@@ -200,10 +201,24 @@ each holding:
 - `DEPLOY_SSH_KEY`
 - `DEPLOY_KNOWN_HOSTS` (a pre-verified host key, not live `ssh-keyscan` output)
 
-Preview deploys reuse the `staging` secrets. Every workflow reaches the VPS
-through the restricted key's forced command (`ops/ssh/forced-command`), which
-accepts `release`, `release-ci`, `release-promoted`, `rollback`, `staging`,
-`staging-ci`, `preview-ci`, `preview-up` and `preview-remove`.
+Restrict each environment's deployment branches (Settings → Environments →
+Deployment branches and tags): `staging` to `main`, and `production` to `main`
+(the rollback workflow runs from it) and tags `v*`. On a push, GitHub runs a
+branch's own copy of its workflows, so without the restriction any branch could
+take these keys.
+
+A third environment, `preview`, holds the same four secrets with a key of its
+own, for branch previews. Every key reaches the VPS through the forced command
+(`ops/ssh/forced-command`). The deploy key accepts `release`, `release-ci`,
+`release-promoted`, `rollback`, `staging` and `staging-ci`. The preview key,
+authorized with `forced-command preview`, accepts only `preview-upload`,
+`preview-ci`, `preview-up` and `preview-remove`:
+
+```sh
+# As root on the VPS, with the preview key's public half:
+printf 'restrict,command="/usr/local/lib/sakiot-deploy/ssh/forced-command preview" %s\n' \
+  'ssh-ed25519 AAAA... sakiot-preview-deploy' >>/var/lib/sakiot/.ssh/authorized_keys
+```
 
 No token is stored on the VPS. Deploy workflows send their job-scoped,
 read-only `GITHUB_TOKEN` over SSH stdin; it authenticates a Git protocol v2
@@ -310,10 +325,23 @@ without touching staging. Bot behavior is exercised on staging.
 
 The `Deploy preview` workflow handles every pushed branch other than `main`
 (docs-only pushes excepted). It derives a slot from the branch name,
-provisions it if missing (`preview-up`), deploys the commit after CI
-(`preview-ci <slot> <sha>`), and tears the slot down when the branch is deleted
-(`preview-remove`). A branch that exists only locally deploys nothing.
-Deploys to different slots run in parallel.
+provisions it if missing (`preview-up`), deploys the commit after CI, and
+tears the slot down when the branch is deleted (`preview-remove`). A branch
+that exists only locally deploys nothing. Deploys to different slots run in
+parallel.
+
+The VPS never builds a branch: its build scripts, proc-macros and package
+installs would run as `sakiot`, which can read every environment's secrets.
+GitHub's runners build the web server (in a `rust:*-bookworm` container, so its
+glibc is no newer than the VPS's) and the frontend, with jobs that hold no
+secret. The deploy job uploads both as one tar archive
+(`preview-upload <slot> <sha> <sha256>`), which the engine checks against the
+digest and keeps in the slot's cache, then deploys it (`preview-ci <slot>
+<sha>`): it unpacks only regular files and directories under `web/web_server`
+and `frontend/dist/`, migrates the slot's database from the commit's SQL, and
+starts the uploaded web server in the slot's sandboxed unit. The frontend's
+`VITE_API_URL` is built in CI as `https://<slot>.preview.patrykstyla.com/api/`,
+so a `VITE_*` value in `preview.env` no longer reaches previews.
 
 The slot name is the branch lowercased, with each run of characters outside
 `[a-z0-9]` replaced by `-`, trimmed and cut to 32 characters
@@ -449,11 +477,13 @@ are reachable by anyone with the URL, so neither may reach production.
   unit's process still holds every value of its env file, so a file holds
   only what that instance may know: the preview DNS token lives in the
   root-only `preview-cloudflare.env`.
-- **Builds (not isolated yet).** Every deploy builds as `sakiot`, outside any
-  unit's sandbox, and staging and preview builds share
-  `/var/cache/sakiot/cargo-target` with production's. A branch's build
-  scripts, proc-macros and `bun install` can therefore read production's env
-  file and backup key, and plant artifacts in the shared target directory.
+- **Builds.** Staging and production build `main` as `sakiot`, outside any
+  unit's sandbox, in a shared `/var/cache/sakiot/cargo-target`; `main` is what
+  production ships, so they trust it alike. A branch is never built or run as
+  `sakiot`: previews deploy a build made in CI (see
+  [Preview slots](#preview-slots)), and the engine runs the frontend publish
+  script installed with it, not the deployed commit's. A branch's code runs
+  only inside its preview slot's sandboxed unit.
 - **Data and releases.** Each runtime user owns its data directory. The setgid
   bit keeps new files in its group, which `sakiot` joins to deploy and import
   fixtures, and every unit sets `UMask=0007`. Releases are reachable through

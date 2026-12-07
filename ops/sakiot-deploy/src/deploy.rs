@@ -29,6 +29,7 @@ use crate::web_api::WebApi;
 
 mod prepare;
 mod services;
+pub use services::FRONTEND_PUBLISH_SCRIPT;
 
 use prepare::*;
 use services::*;
@@ -271,9 +272,23 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         }
     }
 
+    // A preview deploys the build CI uploaded and never builds: a branch's
+    // build scripts must not run here (preview_upload.rs).
+    let mut _preview_build: Option<crate::preview_upload::Unpacked> = None;
+    if target == Target::Preview {
+        let bundle = crate::preview_upload::Uploads::of(config).unpack(sha)?;
+        log(format!("deploying the uploaded build of {sha}"));
+        reuse_web = Some(bundle.path().to_path_buf());
+        reuse_frontend = Some(bundle.path().to_path_buf());
+        _preview_build = Some(bundle);
+    }
+
     let build_bot = component_selected(Component::Bot, &components) && reuse_bot.is_none();
     let build_web = component_selected(Component::Web, &components) && reuse_web.is_none();
     let build_rust = build_bot || build_web;
+    if target == Target::Preview && build_rust {
+        bail!("a preview deploys only its uploaded build");
+    }
 
     if request.dry_run {
         log(format!(
@@ -535,7 +550,6 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         timestamp: &timestamp,
         components: &components,
         artifact_dir: &artifact_dir,
-        worktree_path: worktree.path(),
     };
     let handoff = deploy_services(config, deps, &systemctl, &release, &mut bot);
     if let Err(error) = handoff {

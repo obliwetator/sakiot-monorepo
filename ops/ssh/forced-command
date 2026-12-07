@@ -4,6 +4,47 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 original="${SSH_ORIGINAL_COMMAND:-}"
 
+# Two keys reach this script. The deploy key (no argument) runs staging and
+# production deploys; the preview key (authorized with `forced-command
+# preview`) runs only the preview verbs. Branch workflows hold the preview
+# key, so nothing it reaches may touch staging or production, or run a
+# branch's code here: a preview deploys a build CI made and uploaded.
+case "${1:-}" in
+  "") key=deploy ;;
+  preview) key=preview ;;
+  *)
+    echo "rejected deployment key" >&2
+    exit 126
+    ;;
+esac
+
+if [[ "${key}" == "preview" ]]; then
+  if [[ "${original}" =~ ^preview-upload\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{40})\ ([0-9a-f]{64})$ ]]; then
+    exec "${script_dir}/deploy" preview-upload \
+      "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  fi
+
+  if [[ "${original}" =~ ^preview-ci\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{40})$ ]]; then
+    export SAKIOT_GITHUB_TOKEN_STDIN=1
+    exec "${script_dir}/deploy" preview-ci "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  fi
+
+  # Slot lifecycle (auto-provisioned branches). Runs ops/preview-slot.sh as
+  # root through the sudo rule in ops/sudoers/sakiot-deploy; the script
+  # validates the slot name and is root-owned, so these verbs cannot reach
+  # outside it.
+  if [[ "${original}" =~ ^preview-up\ ([a-z0-9][a-z0-9-]{0,31})$ ]]; then
+    exec sudo -n "${script_dir}/preview-slot.sh" "${BASH_REMATCH[1]}"
+  fi
+
+  if [[ "${original}" =~ ^preview-remove\ ([a-z0-9][a-z0-9-]{0,31})$ ]]; then
+    exec sudo -n "${script_dir}/preview-slot.sh" "${BASH_REMATCH[1]}" --remove
+  fi
+
+  echo "rejected preview command" >&2
+  exit 126
+fi
+
 if [[ "${original}" =~ ^release-ci\ (v[0-9][0-9A-Za-z._-]*)\ ([0-9a-f]{40})$ ]]; then
   export SAKIOT_GITHUB_TOKEN_STDIN=1
   exec "${script_dir}/deploy" release-ci "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
@@ -42,22 +83,6 @@ if [[ "${original}" =~ ^staging-ci\ ([0-9a-f]{40})\ prepare\ (v[0-9][0-9A-Za-z._
   export SAKIOT_GITHUB_TOKEN_STDIN=1
   exec "${script_dir}/deploy" stage-ci "${BASH_REMATCH[1]}" \
     --prepare-production "${BASH_REMATCH[2]}"
-fi
-
-if [[ "${original}" =~ ^preview-ci\ ([a-z0-9][a-z0-9-]*)\ ([0-9a-f]{40})$ ]]; then
-  export SAKIOT_GITHUB_TOKEN_STDIN=1
-  exec "${script_dir}/deploy" preview-ci "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-fi
-
-# Slot lifecycle (auto-provisioned branches). Runs ops/preview-slot.sh as root
-# through the sudo rule in ops/sudoers/sakiot-deploy; the script validates the
-# slot name and is root-owned, so these verbs cannot reach outside it.
-if [[ "${original}" =~ ^preview-up\ ([a-z0-9][a-z0-9-]{0,31})$ ]]; then
-  exec sudo -n "${script_dir}/preview-slot.sh" "${BASH_REMATCH[1]}"
-fi
-
-if [[ "${original}" =~ ^preview-remove\ ([a-z0-9][a-z0-9-]{0,31})$ ]]; then
-  exec sudo -n "${script_dir}/preview-slot.sh" "${BASH_REMATCH[1]}" --remove
 fi
 
 echo "rejected deployment command" >&2

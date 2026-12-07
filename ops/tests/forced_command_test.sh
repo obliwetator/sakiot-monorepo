@@ -69,25 +69,72 @@ rollback_actual="$(
 )"
 [[ "${rollback_actual}" == "1|rollback v1.2.3 ${sha}" ]]
 
+# The preview key: preview verbs only.
+digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+preview_upload_actual="$(
+  SSH_ORIGINAL_COMMAND="preview-upload clip-editor ${sha} ${digest}" \
+    "${temporary}/ops/ssh/forced-command" preview
+)"
+[[ "${preview_upload_actual}" == "0|preview-upload clip-editor ${sha} ${digest}" ]]
+
 preview_ci_actual="$(
   SSH_ORIGINAL_COMMAND="preview-ci clip-editor ${sha}" \
-    "${temporary}/ops/ssh/forced-command"
+    "${temporary}/ops/ssh/forced-command" preview
 )"
 [[ "${preview_ci_actual}" == "1|preview-ci clip-editor ${sha}" ]]
 
 preview_up_actual="$(
   PATH="${temporary}/bin:${PATH}" \
   SSH_ORIGINAL_COMMAND="preview-up clip-editor" \
-    "${temporary}/ops/ssh/forced-command"
+    "${temporary}/ops/ssh/forced-command" preview
 )"
 [[ "${preview_up_actual}" == "clip-editor" ]]
 
 preview_remove_actual="$(
   PATH="${temporary}/bin:${PATH}" \
   SSH_ORIGINAL_COMMAND="preview-remove clip-editor" \
-    "${temporary}/ops/ssh/forced-command"
+    "${temporary}/ops/ssh/forced-command" preview
 )"
 [[ "${preview_remove_actual}" == "clip-editor --remove" ]]
+
+# Neither key reaches the other's verbs.
+for command in \
+  "release v1.2.3 ${sha}" \
+  "release-ci v1.2.3 ${sha}" \
+  "release-promoted v1.2.3 ${sha}" \
+  "rollback v1.2.3 ${sha}" \
+  "staging ${sha}" \
+  "staging-ci ${sha}" \
+  "staging-ci ${sha} prepare v1.2.3"; do
+  if SSH_ORIGINAL_COMMAND="${command}" \
+    "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
+    echo "the preview key reached '${command}'" >&2
+    exit 1
+  fi
+done
+for command in \
+  "preview-upload clip-editor ${sha} ${digest}" \
+  "preview-ci clip-editor ${sha}" \
+  "preview-up clip-editor" \
+  "preview-remove clip-editor"; do
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="${command}" \
+    "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
+    echo "the deploy key reached '${command}'" >&2
+    exit 1
+  fi
+done
+
+if SSH_ORIGINAL_COMMAND="staging ${sha}" \
+  "${temporary}/ops/ssh/forced-command" other >/dev/null 2>&1; then
+  echo "forced command accepted an unknown key" >&2
+  exit 1
+fi
+
+if SSH_ORIGINAL_COMMAND="preview-upload clip-editor ${sha} ${digest}; id" \
+  "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
+  echo "forced command accepted shell metacharacters in preview-upload" >&2
+  exit 1
+fi
 
 if SSH_ORIGINAL_COMMAND="staging ${sha}; id" \
   "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
@@ -102,13 +149,13 @@ if SSH_ORIGINAL_COMMAND="staging main" \
 fi
 
 if SSH_ORIGINAL_COMMAND="preview-up Bad_Slot" \
-  "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
+  "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
   echo "forced command accepted invalid slot name in preview-up" >&2
   exit 1
 fi
 
 if SSH_ORIGINAL_COMMAND="preview-remove 'x; rm -rf /'" \
-  "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
+  "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
   echo "forced command accepted shell metacharacters in preview-remove" >&2
   exit 1
 fi

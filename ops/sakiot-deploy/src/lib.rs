@@ -7,6 +7,7 @@ pub mod env_check;
 pub mod fsx;
 pub mod git;
 pub mod lock;
+pub mod preview_upload;
 pub mod promotion;
 pub mod release;
 pub mod runner;

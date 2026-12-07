@@ -72,6 +72,11 @@ impl BotHandoff {
 /// Bot blue/green handoff, web swap, frontend publish, and handoff
 /// completion. Any error here unwinds through BotHandoff::recover.
 /// The built release `deploy_services` puts into service.
+/// Publishes a frontend build to the web root. It is installed with the
+/// engine, never run from the deployed commit, so a branch cannot run code
+/// here through it.
+pub const FRONTEND_PUBLISH_SCRIPT: &str = "/usr/local/lib/sakiot-deploy/frontend-publish.sh";
+
 pub(super) struct ServiceRelease<'a> {
     pub(super) target: Target,
     pub(super) release_id: &'a str,
@@ -79,7 +84,6 @@ pub(super) struct ServiceRelease<'a> {
     pub(super) timestamp: &'a str,
     pub(super) components: &'a [Component],
     pub(super) artifact_dir: &'a Path,
-    pub(super) worktree_path: &'a Path,
 }
 
 /// `<host>-<timestamp>-<release id without its timestamp>`, for example
@@ -105,7 +109,6 @@ pub(super) fn deploy_services(
         timestamp,
         components,
         artifact_dir,
-        worktree_path,
     } = *release;
     if component_selected(Component::Bot, components) {
         bot.old_bot_unit =
@@ -311,9 +314,8 @@ pub(super) fn deploy_services(
     if component_selected(Component::Frontend, components) {
         fsx::ensure_dir_mode(&config.frontend_root, 0o755)?;
         log("publishing frontend assets, HTML, then version metadata");
-        let script = worktree_path.join("sakiot-stage/scripts/deploy.sh");
         deps.runner.run(
-            &Cmd::new(script.display().to_string())
+            &Cmd::new(FRONTEND_PUBLISH_SCRIPT)
                 .env(
                     "SAKIOT_FRONTEND_ROOT",
                     config.frontend_root.display().to_string(),

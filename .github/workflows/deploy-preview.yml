@@ -5,12 +5,20 @@ name: Deploy preview
 # deploys the pushed commit into it; deleting the branch tears the slot down
 # again (DNS record, cert, vhost, unit, and database). A manual deploy runs on
 # the branch it is dispatched from ("Use workflow from"), so CI tests the exact
-# commit that gets deployed; only the slot is an input. The VPS must be
-# bootstrapped once:
-# ops/update-deploy-engine.sh as root (installs the preview-up /
-# preview-remove forced-command verbs and the sudo rule), plus the shared
-# /etc/sakiot/preview.env with real credentials (see ops/README.md, Preview
-# slots).
+# commit that gets deployed; only the slot is an input.
+#
+# A branch is untrusted, and so is this file as it exists on a branch. So:
+# - The branch is built here, on GitHub's runners, by jobs that hold no
+#   secret. The VPS never runs a branch's build scripts, proc-macros or
+#   package installs; it deploys the uploaded build into the slot's sandboxed
+#   units.
+# - Deploy jobs use the `preview` environment, whose SSH key the VPS
+#   authorizes for the preview verbs only (`forced-command preview`). The
+#   staging and production keys are restricted to main and release tags.
+#
+# The VPS must be bootstrapped once: ops/update-deploy-engine.sh as root, the
+# preview key in authorized_keys, and the shared /etc/sakiot/preview.env with
+# real credentials (see ops/README.md, Preview slots).
 
 on:
   push:
@@ -95,32 +103,146 @@ jobs:
           fi
           echo "slot=${slot}" >>"${GITHUB_OUTPUT}"
 
+  # The web server, built in the Debian release the VPS runs or older, so its
+  # glibc is no newer than the VPS's. Built exactly as the deploy engine
+  # builds a preview: release, with dev login.
+  build-web:
+    if: github.event_name != 'delete' && needs.compute.outputs.slot != ''
+    needs: compute
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc
+    env:
+      SQLX_OFFLINE: "true"
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up compiler cache
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - name: Install protoc
+        run: apt-get update && apt-get install -y --no-install-recommends protobuf-compiler
+
+      - name: Build the web server
+        run: cargo build --release --locked --bin web_server --features dev-login
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-web
+          path: target/release/web_server
+          if-no-files-found: error
+          retention-days: 1
+
+  # The frontend bundle, with the slot's API origin, as the deploy engine
+  # derives it from preview.env.
+  build-frontend:
+    if: github.event_name != 'delete' && needs.compute.outputs.slot != ''
+    needs: compute
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sakiot-stage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      # The bundle script compiles sakiot-dsp to WASM first.
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          target: wasm32-unknown-unknown
+          cache-workspaces: sakiot-dsp
+          cache-save-if: false
+
+      - name: Read pinned wasm-bindgen CLI version
+        run: echo "WASM_BINDGEN_CLI_VERSION=$(tr -d '[:space:]' <../sakiot-dsp/wasm-bindgen-cli-version)" >>"${GITHUB_ENV}"
+
+      - name: Cache wasm-bindgen CLI
+        id: cache-wasm-bindgen
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen
+            ~/.cargo/bin/wasm-bindgen-test-runner
+            ~/.cargo/bin/wasm2es6js
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ env.WASM_BINDGEN_CLI_VERSION }}
+
+      - name: Install wasm-bindgen CLI
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --version "${WASM_BINDGEN_CLI_VERSION}" --locked
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the bundle
+        env:
+          PREVIEW_SLOT: ${{ needs.compute.outputs.slot }}
+        run: |
+          set -euo pipefail
+          export VITE_API_URL="https://${PREVIEW_SLOT}.preview.patrykstyla.com/api/"
+          export SAKIOT_RELEASE_TAG=main
+          export SAKIOT_COMMIT_SHA="${GITHUB_SHA}"
+          export SAKIOT_BUNDLE_VERSION="preview-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bun run build:bundle
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-frontend
+          path: sakiot-stage/dist
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
     if: github.event_name != 'delete' && needs.compute.outputs.slot != ''
-    needs: [test, compute]
+    needs: [test, compute, build-web, build-frontend]
     runs-on: ubuntu-latest
-    # Reuses the DEPLOY_* secrets from the staging environment; the forced
-    # command decides which instance a `preview-ci` verb touches.
-    environment: staging
+    # Its SSH key reaches only the preview verbs (ops/ssh/forced-command).
+    environment: preview
     concurrency:
       group: preview-${{ needs.compute.outputs.slot }}
       cancel-in-progress: true
     steps:
-      - name: Provision slot (idempotent)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-web
+          path: build/web
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-frontend
+          path: build/frontend/dist
+
+      # The layout ops/sakiot-deploy/src/preview_upload.rs unpacks: only
+      # web/web_server and frontend/dist/, as plain files and directories.
+      - name: Pack the build
+        id: pack
+        run: |
+          set -euo pipefail
+          tar --create --file preview.tar --owner=0 --group=0 --numeric-owner \
+            --directory build web/web_server frontend
+          digest="$(sha256sum preview.tar | cut -d ' ' -f 1)"
+          [[ "${digest}" =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=${digest}" >>"${GITHUB_OUTPUT}"
+
+      - name: Set up SSH
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          PREVIEW_SLOT: ${{ needs.compute.outputs.slot }}
         run: |
           set -euo pipefail
           install -d -m 0700 "${HOME}/.ssh"
           printf '%s\n' "${DEPLOY_SSH_KEY}" >"${HOME}/.ssh/deploy_key"
           chmod 0600 "${HOME}/.ssh/deploy_key"
-          trap 'rm -f "${HOME}/.ssh/deploy_key"' EXIT
           printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" >"${HOME}/.ssh/known_hosts"
 
+      - name: Provision slot (idempotent)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          PREVIEW_SLOT: ${{ needs.compute.outputs.slot }}
+        run: |
+          set -euo pipefail
           ssh -i "${HOME}/.ssh/deploy_key" \
             -o BatchMode=yes \
             -o IdentitiesOnly=yes \
@@ -128,7 +250,7 @@ jobs:
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "preview-up ${PREVIEW_SLOT}"
 
-      # The commit the test job verified, for pushes and dispatches alike.
+      # The commit the test and build jobs used, for pushes and dispatches alike.
       - name: Resolve deploy commit
         id: sha
         run: |
@@ -137,23 +259,33 @@ jobs:
           [[ "${sha}" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=${sha}" >>"${GITHUB_OUTPUT}"
 
-      - name: Deploy CI-verified branch commit through restricted SSH
+      - name: Upload the build
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PREVIEW_SLOT: ${{ needs.compute.outputs.slot }}
+          PREVIEW_SHA: ${{ steps.sha.outputs.sha }}
+          BUILD_DIGEST: ${{ steps.pack.outputs.digest }}
+        run: |
+          set -euo pipefail
+          ssh -i "${HOME}/.ssh/deploy_key" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o Compression=yes \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "preview-upload ${PREVIEW_SLOT} ${PREVIEW_SHA} ${BUILD_DIGEST}" \
+            <preview.tar
+
+      - name: Deploy the uploaded build through restricted SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           GH_FETCH_TOKEN: ${{ github.token }}
           PREVIEW_SLOT: ${{ needs.compute.outputs.slot }}
           PREVIEW_SHA: ${{ steps.sha.outputs.sha }}
         run: |
           set -euo pipefail
-          install -d -m 0700 "${HOME}/.ssh"
-          printf '%s\n' "${DEPLOY_SSH_KEY}" >"${HOME}/.ssh/deploy_key"
-          chmod 0600 "${HOME}/.ssh/deploy_key"
-          trap 'rm -f "${HOME}/.ssh/deploy_key"' EXIT
-          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" >"${HOME}/.ssh/known_hosts"
-
           printf '%s\n' "${GH_FETCH_TOKEN}" \
             | ssh -i "${HOME}/.ssh/deploy_key" \
               -o BatchMode=yes \
@@ -161,6 +293,10 @@ jobs:
               -o StrictHostKeyChecking=yes \
               "${DEPLOY_USER}@${DEPLOY_HOST}" \
               "preview-ci ${PREVIEW_SLOT} ${PREVIEW_SHA}"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f "${HOME}/.ssh/deploy_key"
 
       - name: Verify public HTTPS deployment
         env:
@@ -183,7 +319,7 @@ jobs:
     if: github.event_name == 'delete' && github.event.ref_type == 'branch' && needs.compute.outputs.slot != ''
     needs: compute
     runs-on: ubuntu-latest
-    environment: staging
+    environment: preview
     concurrency:
       group: preview-${{ needs.compute.outputs.slot }}
       cancel-in-progress: true

@@ -45,6 +45,31 @@ fn main() {
         return;
     }
 
+    // Not a deploy: stores a preview build CI made, for `preview-ci` to deploy.
+    if args.first().map(String::as_str) == Some("preview-upload") {
+        let [_, slot, sha, digest] = args.as_slice() else {
+            eprintln!("usage: sakiot-deploy preview-upload <slot> <sha> <sha256>");
+            std::process::exit(2);
+        };
+        if !sakiot_deploy::config::is_valid_slot(slot) {
+            eprintln!("error: invalid preview slot name");
+            std::process::exit(2);
+        }
+        let result =
+            Config::load(sakiot_deploy::config::Target::Preview, Some(slot)).and_then(|config| {
+                sakiot_deploy::preview_upload::Uploads::of(&config).receive(
+                    sha,
+                    digest,
+                    std::io::stdin().lock(),
+                )
+            });
+        if let Err(error) = result {
+            eprintln!("error: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let request = match Request::parse(args) {
         Ok(request) => request,
         Err(UsageError(usage)) => {

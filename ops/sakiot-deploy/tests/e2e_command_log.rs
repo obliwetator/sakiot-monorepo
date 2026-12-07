@@ -443,7 +443,7 @@ fn release_happy_path_first_deploy_all_components() {
         ScriptEntry::ok(format!("systemctl enable {new_unit}")),
         ScriptEntry::ok("systemctl restart sakiot-web.service"),
         ScriptEntry::ok("systemctl enable-web sakiot-web.service"),
-        ScriptEntry::ok(format!("{worktree}/sakiot-stage/scripts/deploy.sh")),
+        ScriptEntry::ok(deploy::FRONTEND_PUBLISH_SCRIPT),
         ScriptEntry::ok(git(&repo, &format!("worktree remove --force {worktree}"))),
     ]);
     let events = Events::default();
@@ -567,7 +567,7 @@ fn promoted_release_verifies_and_reuses_every_artifact() {
         ScriptEntry::ok(format!("systemctl enable {new_unit}")),
         ScriptEntry::ok("systemctl restart sakiot-web.service"),
         ScriptEntry::ok("systemctl enable-web sakiot-web.service"),
-        ScriptEntry::ok(format!("{worktree}/sakiot-stage/scripts/deploy.sh")),
+        ScriptEntry::ok(deploy::FRONTEND_PUBLISH_SCRIPT),
         ScriptEntry::ok(git(&repo, &format!("worktree remove --force {worktree}"))),
     ]);
     let events = Events::default();
@@ -689,7 +689,7 @@ fn rollback_reuses_artifacts_without_building() {
         ScriptEntry::ok(format!("systemctl enable {new_unit}")),
         ScriptEntry::ok("systemctl restart sakiot-web.service"),
         ScriptEntry::ok("systemctl enable-web sakiot-web.service"),
-        ScriptEntry::ok(format!("{worktree}/sakiot-stage/scripts/deploy.sh")),
+        ScriptEntry::ok(deploy::FRONTEND_PUBLISH_SCRIPT),
         ScriptEntry::ok(format!("systemctl disable {old_unit}")),
         ScriptEntry::ok(format!("systemctl disable {prior_unit}")),
         ScriptEntry::ok(git(&repo, &format!("worktree remove --force {worktree}"))),
@@ -1266,4 +1266,144 @@ fn a_rollback_proceeds_without_a_required_setting() {
         )
         .unwrap();
     runner.assert_exhausted().unwrap();
+}
+
+/// A tar archive of a preview build, laid out as `preview-upload` expects.
+fn preview_archive() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (path, content) in [
+        ("web/web_server", b"uploaded-web".as_slice()),
+        ("frontend/dist/index.html", b"<html>".as_slice()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        builder.append_data(&mut header, path, content).unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+
+#[test]
+fn a_preview_deploys_its_uploaded_build_without_building() {
+    use sha2::Digest;
+    let world = World::new();
+    let repo = world.repo();
+    let release_id = format!("staging-bbbbbbbbbbbb-{STAMP}");
+    let worktree_path = world.worktree(&release_id);
+    let worktree = worktree_path.display().to_string();
+    world.fake_worktree(&release_id);
+    let migrations = worktree_path
+        .join("sakiot-db/migrations")
+        .display()
+        .to_string();
+    let artifact = world.config.release_root.join(&release_id);
+    let unpacked = world
+        .config
+        .cache_dir
+        .join(format!("uploads/{SHA_B}.unpacked"));
+
+    let archive = preview_archive();
+    let digest = format!("{:x}", sha2::Sha256::digest(&archive));
+    sakiot_deploy::preview_upload::Uploads::of(&world.config)
+        .receive(SHA_B, &digest, archive.as_slice())
+        .unwrap();
+
+    let runner = ScriptedRunner::new(vec![
+        ScriptEntry::ok(git(
+            &repo,
+            "remote set-url origin https://example.invalid/sakiot.git",
+        )),
+        ScriptEntry::ok(git(
+            &repo,
+            "fetch --prune origin +refs/heads/*:refs/remotes/origin/*",
+        )),
+        ScriptEntry::ok(git(&repo, &format!("cat-file -e {SHA_B}^{{commit}}"))),
+        example(&repo, SHA_B, "preview"),
+        ScriptEntry::fail(git(&repo, &format!("worktree remove --force {worktree}"))),
+        ScriptEntry::ok(git(
+            &repo,
+            &format!("worktree add --detach {worktree} {SHA_B}"),
+        )),
+        // No cargo and no bun: the build came from CI.
+        ScriptEntry::ok(format!(
+            "cp -a {}/frontend/dist {}/frontend/dist",
+            unpacked.display(),
+            artifact.display()
+        )),
+        ScriptEntry::ok(format!("sqlx migrate info --source {migrations}")),
+        ScriptEntry::ok(format!(
+            "sqlx migrate run --source {migrations} --ignore-missing"
+        )),
+        ScriptEntry::ok("systemctl restart sakiot-web.service"),
+        ScriptEntry::ok("systemctl enable-web sakiot-web.service"),
+        ScriptEntry::ok(deploy::FRONTEND_PUBLISH_SCRIPT),
+        ScriptEntry::ok(git(&repo, &format!("worktree remove --force {worktree}"))),
+    ]);
+    let events = Events::default();
+    let admin = MockAdmin::ready(&events);
+    let web = MockWeb {
+        events: &events,
+        healthy: true,
+    };
+    let clock = MockClock::new();
+
+    world
+        .run(
+            &["preview-ci", "clip-editor", SHA_B],
+            &runner,
+            &admin,
+            &web,
+            &clock,
+        )
+        .unwrap();
+    runner.assert_exhausted().unwrap();
+
+    assert_eq!(
+        fs::read_to_string(artifact.join("web/web_server")).unwrap(),
+        "uploaded-web"
+    );
+    assert_eq!(world.state("current.sha").as_deref(), Some(SHA_B));
+    // The unpacked build is gone once the deploy has copied it.
+    assert!(!unpacked.exists());
+}
+
+#[test]
+fn a_preview_without_an_uploaded_build_stops_before_anything_changes() {
+    let world = World::new();
+    let repo = world.repo();
+    let runner = ScriptedRunner::new(vec![
+        ScriptEntry::ok(git(
+            &repo,
+            "remote set-url origin https://example.invalid/sakiot.git",
+        )),
+        ScriptEntry::ok(git(
+            &repo,
+            "fetch --prune origin +refs/heads/*:refs/remotes/origin/*",
+        )),
+        ScriptEntry::ok(git(&repo, &format!("cat-file -e {SHA_B}^{{commit}}"))),
+        example(&repo, SHA_B, "preview"),
+    ]);
+    let events = Events::default();
+    let admin = MockAdmin::ready(&events);
+    let web = MockWeb {
+        events: &events,
+        healthy: true,
+    };
+    let clock = MockClock::new();
+
+    let error = world
+        .run(
+            &["preview-ci", "clip-editor", SHA_B],
+            &runner,
+            &admin,
+            &web,
+            &clock,
+        )
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("no uploaded build"),
+        "{error:#}"
+    );
+    runner.assert_exhausted().unwrap();
+    assert_eq!(world.state("current.sha"), None);
 }

@@ -64,7 +64,8 @@ cp -a "${script_dir}/../sakiot-db/migrations" "${install_root}/backup/migrations
 chown -R root:root "${install_root}"
 find "${install_root}" -type d -exec chmod 0755 {} +
 find "${install_root}" -type f -name '*.sh' -exec chmod 0755 {} +
-chmod 0755 "${install_root}/deploy" "${install_root}/ssh/forced-command"
+chmod 0755 "${install_root}/deploy" "${install_root}/ssh/forced-command" \
+  "${install_root}/frontend-publish.sh"
 chmod 0755 "${install_root}/systemctl-wrapper"
 
 # Rust deploy engine (ops/sakiot-deploy). Built from this checkout as the
