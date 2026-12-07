@@ -79,8 +79,9 @@ export async function attachHlsAudio(options: {
 	let HlsClass: typeof Hls;
 	try {
 		// Code-split so hls.js never lands in the initial bundle; it is
-		// loaded only when an HLS-eligible recording is opened.
-		({ default: HlsClass } = await import("hls.js"));
+		// loaded only when an HLS-eligible recording is opened. The light
+		// build drops what audio playback never uses (src/vite-env.d.ts).
+		({ default: HlsClass } = await import("hls.js/light"));
 	} catch (error) {
 		options.onFatal?.(`hls.js import failed: ${error}`);
 		return { kind: "unsupported", hls: null };

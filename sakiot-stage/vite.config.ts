@@ -107,6 +107,12 @@ export default defineConfig(({ command, mode }) => {
 								name: "redux",
 								test: /node_modules\/(@reduxjs\/toolkit|react-redux|redux|reselect|immer)\//,
 							},
+							// Otherwise it lands in a shared chunk named after whichever
+							// app module rolldown met first.
+							{
+								name: "react-aria",
+								test: /node_modules\/(react-aria|react-aria-components|react-stately|@react-aria|@react-stately|@react-types|@internationalized|@swc\/helpers)\//,
+							},
 						],
 					},
 				},
