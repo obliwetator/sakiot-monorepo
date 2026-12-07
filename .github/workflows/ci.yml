@@ -226,6 +226,29 @@ jobs:
       - name: Doc tests
         run: cargo test --doc --workspace
 
+  # Our patch to the vendored songbird (vendor/README.md). vendor/ is outside
+  # the workspace, so rust-test never reaches its tests.
+  songbird-patch:
+    needs: scope
+    if: needs.scope.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
+          cache: false
+
+      - name: Set up compiler cache
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - name: Test the patch
+        run: scripts/test-vendored-songbird.sh
+
   dsp:
     needs: scope
     if: needs.scope.outputs.dsp == 'true'
@@ -393,6 +416,7 @@ jobs:
       - scope
       - rust-clippy
       - rust-test
+      - songbird-patch
       - dsp
       - api-contract
       - ops-shims
@@ -404,12 +428,13 @@ jobs:
           SCOPE: ${{ needs.scope.result }}
           RUST_CLIPPY: ${{ needs.rust-clippy.result }}
           RUST_TEST: ${{ needs.rust-test.result }}
+          SONGBIRD_PATCH: ${{ needs.songbird-patch.result }}
           DSP: ${{ needs.dsp.result }}
           API_CONTRACT: ${{ needs.api-contract.result }}
           OPS: ${{ needs.ops-shims.result }}
           FRONTEND: ${{ needs.frontend.result }}
         run: |
           set -euo pipefail
-          for result in "${SCOPE}" "${RUST_CLIPPY}" "${RUST_TEST}" "${DSP}" "${API_CONTRACT}" "${OPS}" "${FRONTEND}"; do
+          for result in "${SCOPE}" "${RUST_CLIPPY}" "${RUST_TEST}" "${SONGBIRD_PATCH}" "${DSP}" "${API_CONTRACT}" "${OPS}" "${FRONTEND}"; do
             [[ "${result}" == "success" || "${result}" == "skipped" ]]
           done

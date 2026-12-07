@@ -41,6 +41,11 @@ assert_scope \
   "vendor/songbird/src/driver/tasks/ws.rs"
 
 assert_scope \
+  "vendored songbird test script" \
+  true false false false false \
+  "scripts/test-vendored-songbird.sh"
+
+assert_scope \
   "web API contract" \
   true false true false false \
   "web-server/src/audio/sessions.rs"

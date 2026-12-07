@@ -25,13 +25,16 @@ departure together with the SSRC the user held when they left, and retires
 only that SSRC. A Speaking event on that same SSRC cancels the pending
 departure. All the bookkeeping now lives in `SsrcTracker`'s methods, called
 from `src/driver/tasks/ws.rs` and `src/driver/tasks/udp_rx/mod.rs`. The tests
-sit beside it. The published crate ships no test media, so run them from a
-copy outside the workspace:
+sit beside it. `vendor/` is outside the workspace, so `cargo nextest run` never
+reaches them; CI's `songbird-patch` job runs them whenever the Rust suite runs:
 
 ```sh
-cp -a vendor/songbird /tmp/songbird && cd /tmp/songbird
-cargo test --lib --features receive -- driver::tasks::message
+scripts/test-vendored-songbird.sh
 ```
+
+It builds a copy with songbird's own `Cargo.lock`, because the published crate
+ships no test media and one unrelated unit test embeds `resources/loop.wav` at
+compile time; the copy gets an empty stand-in for it.
 
 To see the whole patch, diff this directory against the registry copy:
 
