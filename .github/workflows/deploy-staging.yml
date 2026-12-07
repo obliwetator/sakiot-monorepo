@@ -109,10 +109,22 @@ jobs:
               "${DEPLOY_USER}@${DEPLOY_HOST}" \
               "${command}"
 
+  # A release waits for a clean RustSec check, so production never ships over
+  # a known advisory nobody has looked at. Staging deploys either way.
+  advisories:
+    needs: release-candidate
+    if: needs.release-candidate.outputs.tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-advisories.yml
+    with:
+      release_gate: true
+
   auto-tag:
     needs:
       - deploy
       - release-candidate
+      - advisories
     if: needs.release-candidate.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:

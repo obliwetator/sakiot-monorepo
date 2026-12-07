@@ -2,20 +2,30 @@ name: Dependency advisories
 
 # Checks Cargo.lock against the RustSec advisory database. New advisories
 # appear without any change in this repository, so this runs on a schedule
-# and never gates CI or a deploy. A failure means a new advisory matches a
-# dependency: update it, or add the advisory to deny.toml's ignore list with
-# the reason it cannot be fixed. GitHub emails the repository owner when a
-# scheduled run fails.
+# and never gates CI or a staging deploy. A failure means a new advisory
+# matches a dependency: update it, or add the advisory to deny.toml's ignore
+# list with the reason it cannot be fixed. GitHub emails the repository owner
+# when a scheduled run fails.
+#
+# A release is gated on it: deploy-staging.yml calls the advisories job before
+# it tags a version bump, so a red check holds production back until it is
+# dealt with. Staging still deploys.
 #
 # The upstream-pins job fails when a crate behind that ignore list (serenity,
 # songbird) releases a version other than the one last reviewed. Those
 # advisories' Dependabot alerts are dismissed, so this is the reminder to try
-# the upgrade.
+# the upgrade. It never holds a release back.
 
 on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_gate:
+        description: Check advisories only, to gate a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +48,7 @@ jobs:
         run: cargo deny check advisories
 
   upstream-pins:
+    if: ${{ !inputs.release_gate }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

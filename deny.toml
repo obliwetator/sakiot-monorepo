@@ -4,8 +4,9 @@
 # a dependency with a disallowed license or source fails while it is being
 # made. Those checks depend only on Cargo.lock. `advisories` depends on the
 # RustSec database, which changes without any change here, so it runs on a
-# weekly schedule (.github/workflows/dependency-advisories.yml) and never
-# blocks a deploy.
+# weekly schedule (.github/workflows/dependency-advisories.yml) and before a
+# version bump is tagged: it never blocks a staging deploy, but a release
+# waits for it.
 
 [graph]
 # The VPS and CI build for x86_64 Linux; sakiot-dsp also builds to WASM.
@@ -29,11 +30,16 @@ ignore = [
     # rustls-webpki 0.102: certificate revocation list and name-constraint
     # bugs. serenity 0.12.5 (the latest) opens the Discord gateway through
     # tokio-tungstenite 0.21 and rustls 0.22, which pin it. No CRLs are used.
+    # The name-constraint bugs apply only to a certificate a CA misissued. The
+    # distrusted emSign intermediates are a real gap: webpki-roots still ships
+    # the emSign roots, so an attacker on the path between the VPS and Discord
+    # who holds a certificate under those leaked keys could pose as the
+    # gateway. Accepted until serenity moves to rustls 0.23.
     { id = "RUSTSEC-2026-0049", reason = "pinned by serenity 0.12.5; no CRLs are used" },
-    { id = "RUSTSEC-2026-0098", reason = "pinned by serenity 0.12.5; only Discord's gateway certificate is validated" },
-    { id = "RUSTSEC-2026-0099", reason = "pinned by serenity 0.12.5; only Discord's gateway certificate is validated" },
+    { id = "RUSTSEC-2026-0098", reason = "pinned by serenity 0.12.5; needs a certificate a CA misissued" },
+    { id = "RUSTSEC-2026-0099", reason = "pinned by serenity 0.12.5; needs a certificate a CA misissued" },
     { id = "RUSTSEC-2026-0104", reason = "pinned by serenity 0.12.5; no CRLs are parsed" },
-    { id = "RUSTSEC-2026-0382", reason = "pinned by serenity 0.12.5; only Discord's gateway certificate is validated" },
+    { id = "RUSTSEC-2026-0382", reason = "pinned by serenity 0.12.5; needs an attacker between the VPS and Discord using the leaked emSign keys" },
     # rustls 0.22: the same pin through tokio-tungstenite 0.21.
     { id = "RUSTSEC-2026-0346", reason = "pinned by serenity 0.12.5; only a custom ClientSessionStore logs these values, and none exists" },
     { id = "RUSTSEC-2026-0349", reason = "pinned by serenity 0.12.5; rustls 0.22 has no post-quantum key exchange to lose" },
@@ -48,7 +54,18 @@ ignore = [
     # 0.13 pins it, reached from davey through openmls and hpke-rs. jsonwebtoken
     # also compiles it, but sessions use HS256 only (see the rsa entry above).
     { id = "RUSTSEC-2026-0387", reason = "pinned by davey 0.1.4 via elliptic-curve 0.13; a timing leak needs precise measurement of the bot's voice keys" },
+    # curve25519-dalek 4: wrong scalar multiplication results on the AVX-512
+    # backend, fixed in 5.1. ed25519-dalek 2 pins 4.x, reached from
+    # jsonwebtoken and from davey through openmls. 4.1.3 selects that backend
+    # only when compiled with a nightly compiler, and rust-toolchain.toml pins
+    # a stable one.
+    { id = "RUSTSEC-2026-0620", reason = "pinned by ed25519-dalek 2; the AVX-512 backend needs a nightly compiler, and the toolchain is stable" },
+    # cookie 0.16 (pinned by actix-web 4): private cookies can reuse a nonce
+    # after fork(). The private jar is behind cookie's `private` feature, which
+    # nothing enables, and the web server never forks.
+    { id = "RUSTSEC-2026-0594", reason = "pinned by actix-web 4; cookie's `private` feature is not compiled, and the server never forks" },
     # Unmaintained, no known vulnerability.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is in 46 of our files and in the sqlx, utoipa and songbird APIs we use; moving to jiff or time is its own project" },
     { id = "RUSTSEC-2024-0388", reason = "derivative is a derive macro used by songbird 0.6.1, the latest" },
     { id = "RUSTSEC-2024-0384", reason = "instant comes from openmls via davey 0.1.4" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils comes from the AWS SDK and openmls; 0.1.1 is its final release" },

@@ -87,8 +87,13 @@ trigger:
    staging deploy also build production bot, web and frontend variants, hash
    them, and publish them under `/var/cache/sakiot/promotions` once staging is
    healthy. A lower version fails the job, which blocks the staging deploy.
-3. `auto-tag` checks that staging serves this exact commit, tags `v<version>`,
-   and dispatches `deploy-release.yml` on the tag. The dispatch is needed
+3. `auto-tag` waits for a clean RustSec check (`advisories`, which calls
+   `dependency-advisories.yml`), checks that staging serves this exact commit,
+   tags `v<version>`, and dispatches `deploy-release.yml` on the tag. A red
+   check leaves staging deployed and production untouched; fix the advisory
+   (update the crate, or ignore it in `deny.toml` with a reason) and push, and
+   the next run tags the release, since the version is still above the latest
+   tag. The dispatch is needed
    because a tag pushed with the workflow's own `GITHUB_TOKEN` does not trigger
    the tag-push event; no personal access token is involved.
 4. The release run requires the promotion for that exact tag and SHA,
