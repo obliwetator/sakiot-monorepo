@@ -26,7 +26,7 @@ songbird = { path = "vendor/songbird" }
 # merging to main is what cuts a release: CI tags v<version> after the staging
 # deploy verifies, and the tag push triggers the production deploy.
 [workspace.package]
-version = "1.16.0"
+version = "1.17.0"
 license = "MIT"
 publish = false
 
