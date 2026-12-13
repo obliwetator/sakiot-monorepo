@@ -1,0 +1,152 @@
+# Phase 0 test objects. check.sh fills in @NODE@, @UID@ and @GID@ (the node
+# name and sakiot-staging's uid and gid). The namespace has no Pod Security
+# labels, so the cluster default, restricted, applies.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: k3s-spike-data
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: k3s-spike
+    name: data
+  local:
+    path: /var/lib/k3s-spike/data
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: ["@NODE@"]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: k3s-spike
+spec:
+  storageClassName: ""
+  volumeName: k3s-spike-data
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Two pods at once on the same ReadWriteOnce volume, as the bot and the web
+# server will share an environment's data directory.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: probe
+  namespace: k3s-spike
+spec:
+  parallelism: 2
+  completions: 2
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: @UID@
+        runAsGroup: @GID@
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: probe
+          image: python:3.13-alpine
+          command: ["python3", "/checks/probe.py"]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: checks
+              mountPath: /checks
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: checks
+          configMap:
+            name: probe
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: tmp
+          emptyDir: {}
+---
+# A Service the host reaches by its cluster DNS name, as nginx will.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  namespace: k3s-spike
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: echo
+  template:
+    metadata:
+      labels:
+        app: echo
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: echo
+          image: python:3.13-alpine
+          command: ["python3", "-m", "http.server", "8080", "--directory", "/checks"]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: checks
+              mountPath: /checks
+              readOnly: true
+      volumes:
+        - name: checks
+          configMap:
+            name: probe
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+  namespace: k3s-spike
+spec:
+  selector:
+    app: echo
+  ports:
+    - port: 8080
+      targetPort: 8080

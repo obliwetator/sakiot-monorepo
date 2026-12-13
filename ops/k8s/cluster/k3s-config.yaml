@@ -1,0 +1,23 @@
+# k3s server settings, installed as /etc/rancher/k3s/config.yaml.
+#
+# Host nginx stays the front door for every site on the VPS and reaches
+# Sakiot's Services through cluster DNS, so k3s brings no ingress controller
+# or load balancer of its own.
+disable:
+  - traefik
+  - servicelb
+
+# Explicit because the guard (k3s-guard.nft) and nginx's resolver depend on
+# them, and pods' traffic arrives on cni0, the bridge for 10.42.0.0/16. They must
+# not overlap Docker (172.17-172.20), OpenVPN (10.8.0.0/24) or WireGuard
+# (10.0.0.0/24).
+cluster-cidr: 10.42.0.0/16
+service-cidr: 10.43.0.0/16
+cluster-dns: 10.43.0.10
+
+# Every namespace except kube-system gets Pod Security "restricted" unless it
+# is labelled otherwise.
+kube-apiserver-arg:
+  - admission-control-config-file=/etc/rancher/k3s/pod-security.yaml
+
+secrets-encryption: true

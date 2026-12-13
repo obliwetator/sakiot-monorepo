@@ -1,0 +1,24 @@
+# Pod Security admission defaults, installed as
+# /etc/rancher/k3s/pod-security.yaml. A namespace without Pod Security labels
+# gets "restricted": no privileged pods, no host paths, no host network, no
+# root, no added capabilities. Only kube-system, where k3s runs its own
+# components, is exempt.
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: PodSecurity
+    configuration:
+      apiVersion: pod-security.admission.config.k8s.io/v1
+      kind: PodSecurityConfiguration
+      defaults:
+        enforce: restricted
+        enforce-version: latest
+        audit: restricted
+        audit-version: latest
+        warn: restricted
+        warn-version: latest
+      exemptions:
+        usernames: []
+        runtimeClasses: []
+        namespaces:
+          - kube-system

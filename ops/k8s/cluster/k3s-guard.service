@@ -1,0 +1,14 @@
+# Installed as /etc/systemd/system/k3s-guard.service. Loads /etc/k3s-guard.nft;
+# k3s.service requires it (k3s-guard.conf), so k3s never runs unguarded.
+[Unit]
+Description=Keep k3s's ports to this host and its pods
+Before=k3s.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/k3s-guard.nft
+ExecStop=/usr/sbin/nft delete table inet k3s_guard
+
+[Install]
+WantedBy=multi-user.target

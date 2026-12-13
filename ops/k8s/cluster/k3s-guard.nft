@@ -1,0 +1,32 @@
+#!/usr/sbin/nft -f
+# Installed as /etc/k3s-guard.nft and loaded by k3s-guard.service before k3s
+# starts. The VPS has no other host firewall (ufw is disabled), and k3s's API
+# server, kubelet, kube-proxy health port and flannel VXLAN listen on every
+# address. This table keeps them to the host and its pods, and lets pods reach
+# the host only where they must. Nothing else on the host is filtered.
+#
+# Its own table, so loading or deleting it leaves Docker's and k3s's rules
+# alone. Re-loading replaces it.
+table inet k3s_guard
+delete table inet k3s_guard
+
+table inet k3s_guard {
+	chain input {
+		# Before iptables-nft's filter chains (priority 0). A drop here is final.
+		type filter hook input priority filter - 10; policy accept;
+
+		# k3s's listeners: the host itself and its pods only.
+		iifname != { "lo", "cni0" } tcp dport { 6443, 10250, 10256 } drop
+		iifname != "lo" udp dport 8472 drop
+
+		# Pods to the host: replies to the host's own connections (nginx,
+		# probes), the API server, the kubelet (metrics-server), and
+		# PostgreSQL on the Docker gateway address. Everything else is dropped.
+		# Pods reach Docker-published ports through DNAT, which never comes
+		# here.
+		iifname "cni0" ct state established,related accept
+		iifname "cni0" tcp dport { 6443, 10250 } accept
+		iifname "cni0" ip daddr 172.18.0.1 tcp dport 5432 accept
+		iifname "cni0" drop
+	}
+}
