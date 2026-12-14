@@ -4,7 +4,13 @@ if (!configuredApiUrl) {
 		"VITE_API_URL is not set. Every build must provide the API origin (see .env.example); there is no fallback.",
 	);
 }
-export const BASE_API_URL = configuredApiUrl;
+// The same bundle runs on every host. Resolve /api/ once on the page so
+// fetch, RTK Query, OAuth, media and WebSocket URLs all use the same origin.
+// Absolute URLs still support a separate API server during development.
+export const BASE_API_URL = new URL(
+	configuredApiUrl,
+	globalThis.location?.origin,
+).href;
 
 const CSRF_STORAGE_KEY = "sakiot.csrf";
 /** Fallback when storage is unavailable (private or restricted contexts). */

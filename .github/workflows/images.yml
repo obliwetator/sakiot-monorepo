@@ -1,0 +1,149 @@
+name: Build image candidates
+
+# Phase 1 is independent of every deployment. No SSH keys or cluster access.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'LICENSE*']
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild every variant, including production
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-candidates-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUN_TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+      registry: ${{ steps.plan.outputs.registry }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Test candidate selection and composition
+        run: python3 -B -m unittest discover -s ops/images
+      - name: Select image inputs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          registry="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "registry=$registry" >>"$GITHUB_OUTPUT"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          mkdir candidates
+          args=()
+          if [[ "$REBUILD" == true ]]; then
+            args+=(--rebuild)
+          else
+            ops/images/registry.sh read "$registry" candidates
+            if [[ -f candidates/previous.json ]]; then args+=(--previous candidates/previous.json); fi
+          fi
+          python3 ops/images/catalog.py plan "$registry" "${args[@]}" >candidates/plan.json
+          echo "builds=$(jq -c .builds candidates/plan.json)" >>"$GITHUB_OUTPUT"
+          jq '{builds,release}' candidates/plan.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-plan
+          path: candidates/plan.json
+          if-no-files-found: error
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-plan
+          path: candidates
+      - name: Build and push candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ops/images/build.sh "$IMAGE" candidates "$RUN_TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.image }}
+          path: candidates/*.digest
+          if-no-files-found: error
+
+  verify:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.build.result == 'success' || needs.plan.outputs.builds == '[]')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: candidates
+      - name: Cold pull and smoke-test both environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          python3 ops/images/catalog.py compose candidates >candidates/catalog.json
+          python3 ops/images/catalog.py pins candidates/catalog.json >candidates/pins.txt
+          ops/images/smoke.sh candidates/catalog.json
+      - name: Record the verified catalog
+        env:
+          REGISTRY: ${{ needs.plan.outputs.registry }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A manual rerun of an old workflow must not rewind the baseline.
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "::notice::main has advanced. Leaving the verified pointer unchanged."
+            exit 0
+          fi
+          ops/images/registry.sh publish "$REGISTRY" candidates "$RUN_TAG"
+          digest=$(jq -r '."containerimage.digest"' candidates/published.json)
+          echo "Verified catalog at \`$REGISTRY/sakiot-candidates@$digest\`" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-candidates
+          path: |
+            candidates/catalog.json
+            candidates/pins.txt
+          if-no-files-found: error

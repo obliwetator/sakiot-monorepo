@@ -5,6 +5,9 @@ Everything runs on one Debian VPS: production, a staging instance that tracks
 instance with its own user, database, data, units and host name. The `sakiot`
 user deploys all of them and runs production.
 
+The [CI image workflow](images/README.md) builds and verifies k3s candidates
+in parallel. It leaves all running environments and release gates in place.
+
 ## Environments
 
 | | production | staging | preview slot |
