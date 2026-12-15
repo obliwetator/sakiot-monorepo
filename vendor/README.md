@@ -11,6 +11,11 @@ clippy, rustfmt and the pre-commit formatter skip them.
 The published crate, plus its `LICENSE.md` (ISC), which the crate omits, taken
 from upstream commit `3f77b5fa` (`.cargo_vcs_info.json`).
 
+**Voice handover.** `Songbird::forget_local` drops only the matching call
+from the local manager after a lease loss. Sending a Discord disconnect here
+would also disconnect the new owner. Comparing the call pointers protects
+a subsequent local reconnect.
+
 **Bug.** When a user left the bot's voice channel and came back, then spoke
 again within 5 seconds, songbird silently dropped all of that user's audio for
 the rest of the call. It cleans up a departure on a 5-second tick, retiring the

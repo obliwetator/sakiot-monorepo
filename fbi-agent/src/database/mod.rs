@@ -14,4 +14,4 @@ pub mod user_names;
 pub mod voice_events;
 
 pub use error::{DbError, DbResult};
-pub(crate) use guild_cache::{update_guild_present, update_info};
+pub(crate) use guild_cache::update_info;

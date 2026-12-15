@@ -116,6 +116,9 @@ impl RecorderActor {
     }
 
     pub(super) async fn open_user_recording(&mut self, user_id: u64, ssrc: u32, member: &Member) {
+        if !self.lease_valid() {
+            return;
+        }
         info!("New writer for ssrc {}", ssrc);
         let now = chrono::Utc::now();
 
@@ -256,7 +259,7 @@ impl RecorderActor {
         self.refresh_recording_policy(at_ms).await;
         // Belt and braces: a writer opened in the window before the first
         // policy check must not receive audio once the channel is excluded.
-        if self.policy.is_suspended() {
+        if !self.lease_valid() || self.policy.is_suspended() {
             return;
         }
         let packet_map: HashMap<u32, VoicePacket> = packets

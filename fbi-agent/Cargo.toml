@@ -59,6 +59,8 @@ tracing-subscriber = { version = "0.3", features = [
 chrono = "0.4"
 serde = "1"
 tonic = "0.14"
+tonic-health = "0.14"
+tokio-stream = { version = "0.1", features = ["net"] }
 sakiot-proto = { path = "../sakiot-proto" }
 subtle = "2"
 uuid = { version = "1.23.0", features = ["v4", "fast-rng"] }

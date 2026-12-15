@@ -168,7 +168,6 @@ pub(crate) async fn teardown_voice_session_with_operation(
 
     let Some(manager) = manager else {
         error!("Songbird manager missing while tearing down voice session");
-        release_disconnected_lease(pool, runtime.as_deref(), guild_id).await;
         if matches!(notify, DepartureNotify::Registry) {
             crate::events::voice_receiver::notify_voice_session_ended(
                 data,
@@ -177,6 +176,7 @@ pub(crate) async fn teardown_voice_session_with_operation(
                 notify,
             )
             .await;
+            release_disconnected_lease(pool, runtime.as_deref(), guild_id).await;
         }
         refresh_active_voice_connection_gauge(data, None).await;
         return VoiceTeardownReport {
@@ -190,7 +190,15 @@ pub(crate) async fn teardown_voice_session_with_operation(
     let call_before = manager.get(guild_id);
     let from_channel = current_songbird_channel(call_before.clone()).await;
     let had_call = call_before.is_some();
-    let remove_error = if had_call {
+    // A Gateway leave is guild-wide. Sending one after losing the lease
+    // would disconnect the successor, even from an unrelated process.
+    let remove_error = if let Some(call) = call_before.as_ref()
+        && let Some(rt) = &runtime
+        && !owns_call(pool, rt, guild_id).await
+    {
+        manager.forget_local(guild_id.into(), call);
+        None
+    } else if had_call {
         intend_channel(data, guild_id, None).await;
         manager.remove(guild_id).await.err().map(|err| {
             warn!(
@@ -203,17 +211,15 @@ pub(crate) async fn teardown_voice_session_with_operation(
         None
     };
     let connected_after = current_channel_is_some(manager.get(guild_id)).await;
-    if !connected_after {
+    if !connected_after && matches!(notify, DepartureNotify::Registry) {
+        crate::events::voice_receiver::notify_voice_session_ended(
+            data,
+            guild_id,
+            chrono::Utc::now().timestamp_millis(),
+            notify,
+        )
+        .await;
         release_disconnected_lease(pool, runtime.as_deref(), guild_id).await;
-        if matches!(notify, DepartureNotify::Registry) {
-            crate::events::voice_receiver::notify_voice_session_ended(
-                data,
-                guild_id,
-                chrono::Utc::now().timestamp_millis(),
-                notify,
-            )
-            .await;
-        }
     }
 
     refresh_active_voice_connection_gauge(data, Some(&manager)).await;
@@ -293,6 +299,15 @@ async fn current_songbird_channel(
     }
 }
 
+async fn owns_call(
+    pool: &Pool<Postgres>,
+    runtime: &crate::runtime::RuntimeState,
+    guild: GuildId,
+) -> bool {
+    matches!(crate::deployment::active_lease_owner(pool, guild).await,
+        Ok(Some(owner)) if owner==runtime.config().instance_id && runtime.lease_fresh(guild))
+}
+
 async fn release_disconnected_lease(
     pool: &Pool<Postgres>,
     runtime: Option<&crate::runtime::RuntimeState>,
@@ -327,7 +342,10 @@ pub(crate) async fn connect_to_voice_channel_with_operation(
     channel_id: ChannelId,
     operation: VoiceOperation,
 ) -> VoiceConnectOutcome {
-    if crate::runtime::is_draining_ctx(ctx).await {
+    if !crate::runtime::state_from_ctx(ctx)
+        .await
+        .is_some_and(|r| r.admits_work())
+    {
         info!(
             guild_id = guild_id.get(),
             channel_id = channel_id.get(),
@@ -381,10 +399,7 @@ pub(crate) async fn connect_to_voice_channel_with_operation(
             }
             Ok(_) => {}
             Err(err) => {
-                warn!(
-                    guild_id = guild_id.get(),
-                    "failed to inspect voice lease before join: {}", err
-                );
+                return VoiceConnectOutcome::Failed(format!("voice lease lookup failed: {err}"));
             }
         }
     }
@@ -501,7 +516,7 @@ async fn switch_channel(
         );
     };
 
-    match issue_join(ctx, guild_id, &call, target_channel).await {
+    match issue_join(connection, &call, target_channel).await {
         Ok(()) => {
             update_lease_after_handoff(pool, runtime, guild_id, target_channel).await;
             crate::events::voice_receiver::complete_handoff(
@@ -558,7 +573,7 @@ async fn switch_channel(
                     operation.pending_cap_seconds,
                 )
                 .await;
-                match issue_join(ctx, guild_id, &call, old_channel).await {
+                match issue_join(connection, &call, old_channel).await {
                     Ok(()) => {
                         update_lease_after_handoff(pool, runtime, guild_id, old_channel).await;
                         crate::events::voice_receiver::complete_handoff(
@@ -649,28 +664,9 @@ async fn retain_or_release_after_failure(
         return;
     }
 
-    if let Some(runtime) = runtime
-        && let Err(err) = crate::deployment::release_voice_session(pool, runtime, guild_id).await
-    {
-        warn!(
-            guild_id = guild_id.get(),
-            "failed to release stale lease: {}", err
-        );
-    }
-    if let Err(err) = manager.remove(guild_id).await {
-        warn!(
-            guild_id = guild_id.get(),
-            "failed to remove disconnected call: {}", err
-        );
-    }
+    cleanup_failed_fresh_join(&ctx.data, manager, guild_id, pool, runtime).await;
     if !current_channel_is_some(manager.get(guild_id)).await {
-        crate::events::voice_receiver::notify_voice_session_ended(
-            &ctx.data,
-            guild_id,
-            chrono::Utc::now().timestamp_millis(),
-            DepartureNotify::Registry,
-        )
-        .await;
+        release_disconnected_lease(pool, runtime, guild_id).await;
     }
     refresh_active_voice_connection_gauge(&ctx.data, Some(manager)).await;
 }
@@ -688,9 +684,24 @@ async fn join_fresh(
         runtime,
         operation,
     } = *connection;
-    let claimed_lease = if let Some(runtime) = runtime {
-        match crate::deployment::claim_voice_session(pool, runtime, guild_id, channel_id).await {
-            Ok(crate::deployment::VoiceLeaseClaim::Claimed) => true,
+    let Some(rt) = runtime else {
+        return ConnectReport::failed("missing bot runtime".into(), "join_failed");
+    };
+    let resuming = rejoin_disconnected && rt.lease_fresh(guild_id);
+    let Some(_joining) = rt.begin_join(guild_id) else {
+        return ConnectReport::simple(VoiceConnectOutcome::SkippedDraining, "skipped_draining");
+    };
+    // An owned reconnect is still allowed in drain. Never reacquire a lost
+    // lease from this path. issue_join revalidates the owner in PostgreSQL.
+    if !resuming {
+        match crate::deployment::claim_voice_session(pool, rt, guild_id, channel_id).await {
+            Ok(crate::deployment::VoiceLeaseClaim::Claimed) => (),
+            Ok(crate::deployment::VoiceLeaseClaim::Closed) => {
+                return ConnectReport::simple(
+                    VoiceConnectOutcome::SkippedDraining,
+                    "skipped_draining",
+                );
+            }
             Ok(crate::deployment::VoiceLeaseClaim::OwnedByOther(owner)) => {
                 return ConnectReport::simple(
                     VoiceConnectOutcome::SkippedLeaseOwned { owner },
@@ -704,9 +715,7 @@ async fn join_fresh(
                 );
             }
         }
-    } else {
-        false
-    };
+    }
 
     let call = manager.get_or_insert(guild_id);
     {
@@ -714,7 +723,7 @@ async fn join_fresh(
         register_voice_receiver(&mut handler, pool.clone(), ctx, guild_id, channel_id, true).await;
     }
 
-    match issue_join(ctx, guild_id, &call, channel_id).await {
+    match issue_join(connection, &call, channel_id).await {
         Ok(()) => {
             crate::events::voice_receiver::complete_handoff(
                 ctx,
@@ -726,6 +735,9 @@ async fn join_fresh(
             )
             .await;
             refresh_active_voice_connection_gauge(&ctx.data, Some(manager)).await;
+            if resuming {
+                update_lease_after_handoff(pool, runtime, guild_id, channel_id).await;
+            }
             if rejoin_disconnected {
                 ConnectReport::simple(VoiceConnectOutcome::Rejoined, "rejoined")
             } else {
@@ -733,17 +745,15 @@ async fn join_fresh(
             }
         }
         Err(err) => {
-            if claimed_lease
-                && let Some(runtime) = runtime
-                && let Err(release_err) =
-                    crate::deployment::release_voice_session(pool, runtime, guild_id).await
+            cleanup_failed_fresh_join(&ctx.data, manager, guild_id, pool, runtime).await;
+            if let Err(release_err) =
+                crate::deployment::release_voice_session(pool, rt, guild_id).await
             {
                 warn!(
                     guild_id = guild_id.get(),
                     "voice lease release failed after join error: {}", release_err
                 );
             }
-            cleanup_failed_fresh_join(&ctx.data, manager, guild_id).await;
             ConnectReport::failed(err, "join_failed")
         }
     }
@@ -762,20 +772,35 @@ async fn intend_channel(
 }
 
 async fn issue_join(
-    ctx: &Context,
-    guild_id: GuildId,
+    connection: &ConnectionContext<'_>,
     call: &Arc<tokio::sync::Mutex<songbird::Call>>,
     channel_id: ChannelId,
 ) -> Result<(), String> {
-    intend_channel(&ctx.data, guild_id, Some(channel_id)).await;
-    let join = {
-        let mut handler = call.lock().await;
-        handler
-            .join(channel_id)
-            .await
-            .map_err(|err| err.to_string())?
-    };
-    join.await.map_err(|err| err.to_string())
+    let ConnectionContext {
+        ctx,
+        guild_id,
+        runtime,
+        pool,
+        ..
+    } = *connection;
+    if let Some(rt) = runtime
+        && !owns_call(pool, rt, guild_id).await
+    {
+        return Err("lost voice lease before join".into());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(40), async {
+        intend_channel(&ctx.data, guild_id, Some(channel_id)).await;
+        let join = {
+            let mut handler = call.lock().await;
+            handler
+                .join(channel_id)
+                .await
+                .map_err(|err| err.to_string())?
+        };
+        join.await.map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|_| "voice join timed out".to_string())?
 }
 
 async fn update_lease_after_handoff(
@@ -803,9 +828,16 @@ async fn cleanup_failed_fresh_join(
     data: &Arc<RwLock<TypeMap>>,
     manager: &Arc<songbird::Songbird>,
     guild_id: GuildId,
+    pool: &Pool<Postgres>,
+    runtime: Option<&crate::runtime::RuntimeState>,
 ) {
     intend_channel(data, guild_id, None).await;
-    if let Err(remove_err) = manager.remove(guild_id).await {
+    if let Some(call) = manager.get(guild_id)
+        && let Some(rt) = runtime
+        && !owns_call(pool, rt, guild_id).await
+    {
+        manager.forget_local(guild_id.into(), &call);
+    } else if let Err(remove_err) = manager.remove(guild_id).await {
         error!("failed to clean up failed voice join: {}", remove_err);
     }
     if !current_channel_is_some(manager.get(guild_id)).await {
@@ -854,16 +886,10 @@ async fn register_voice_receiver(
 }
 
 async fn actual_bot_channel(
-    ctx: &Context,
-    guild_id: GuildId,
+    _ctx: &Context,
+    _guild_id: GuildId,
     call: Option<Arc<tokio::sync::Mutex<songbird::Call>>>,
 ) -> Option<ChannelId> {
-    if let Some(guild) = ctx.cache.guild(guild_id) {
-        return guild
-            .voice_states
-            .get(&ctx.cache.current_user().id)
-            .and_then(|state| state.channel_id);
-    }
     let call = call?;
     call.lock()
         .await

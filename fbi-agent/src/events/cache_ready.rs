@@ -11,6 +11,11 @@ pub async fn cache_ready(handler: &Handler, ctx: Context, guilds: Vec<GuildId>) 
         let mut data = ctx.data.write().await;
         data.insert::<crate::events::voice::VoiceContextKey>(ctx.clone());
     }
+    handler.runtime.admission().cache = guilds.iter().all(|id| ctx.cache.guild(*id).is_some());
+    handler.runtime.check_now.notify_one();
+    if !handler.runtime.maintains_caches() {
+        return;
+    }
     let guild_cached: Vec<Guild> = guilds
         .iter()
         .filter_map(|guild| {
@@ -24,18 +29,14 @@ pub async fn cache_ready(handler: &Handler, ctx: Context, guilds: Vec<GuildId>) 
         })
         .collect();
 
-    seed_voice_presence_metrics(handler, &ctx, &guild_cached).await;
+    seed_voice_presence_metrics(&ctx, &guild_cached).await;
     if handler.runtime.maintains_caches() {
         database::update_info(handler, &ctx, &guilds).await;
     }
     database::user_names::seed_from_guilds(&handler.database, &guild_cached).await;
 }
 
-async fn seed_voice_presence_metrics(handler: &Handler, ctx: &Context, guilds: &[Guild]) {
-    if handler.runtime.is_draining() {
-        return;
-    }
-
+pub(crate) async fn seed_voice_presence_metrics(ctx: &Context, guilds: &[Guild]) {
     let data = ctx.data.read().await;
     let Some(metrics) = data.get::<crate::BotMetricsKey>() else {
         return;

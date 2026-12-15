@@ -16,13 +16,23 @@ impl Jammer for FbiAgentGrpc {
         let data = request.into_inner();
 
         let guild_id = match u64::try_from(data.guild_id) {
-            Ok(id) => GuildId::new(id),
-            Err(_) => {
+            Ok(id) if id != 0 => GuildId::new(id),
+            _ => {
                 warn!("Invalid guild id from jam request: {}", data.guild_id);
-                return Err(Status::invalid_argument("guild_id must be non-negative"));
+                return Err(Status::invalid_argument("guild_id must be positive"));
             }
         };
 
+        let runtime = &self.data_cache.runtime;
+        let owner = crate::deployment::active_lease_owner(&self.data_cache.pool, guild_id)
+            .await
+            .map_err(|_| Status::unavailable("voice ownership unknown"))?;
+        if !match owner {
+            Some(id) => id == runtime.config().instance_id && runtime.lease_fresh(guild_id),
+            None => runtime.admits_work() && !runtime.leases.contains_key(&guild_id),
+        } {
+            return Err(Status::unavailable("voice owner changed"));
+        }
         let manager = {
             let data_guard = self.data_cache.data.read().await;
             data_guard.get::<SongbirdKey>().cloned()

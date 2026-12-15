@@ -38,12 +38,17 @@ fn id(value: u64) -> i64 {
 }
 
 fn runtime(instance_id: &str, role: BotRole) -> Arc<RuntimeState> {
-    RuntimeState::new(RuntimeConfig {
+    let runtime = RuntimeState::new(RuntimeConfig {
+        pod_name: None,
+        release_id: None,
+        image_revision: None,
         instance_id: instance_id.to_string(),
         grpc_address: None,
         initial_role: role,
         drain_timeout: Duration::from_secs(30),
-    })
+    });
+    runtime.activate_for_test();
+    runtime
 }
 
 fn member(guild_id: GuildId, user_id: UserId, name: &str) -> Member {

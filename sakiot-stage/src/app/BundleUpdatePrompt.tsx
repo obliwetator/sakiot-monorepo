@@ -1,31 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useRealtimeStatus } from "../realtime/status";
 import { Button, Notice } from "../shared/ui";
 
+import {
+	assetUnavailable,
+	fetchBundleVersion,
+	reloadBlocked,
+	subscribeAssets,
+} from "./assetRecovery";
+
 const CURRENT_BUNDLE_VERSION = __BUNDLE_VERSION__;
-const VERSION_URL = "/version.json";
 const VERSION_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-
-async function fetchBundleVersion(): Promise<string | null> {
-	const response = await fetch(`${VERSION_URL}?t=${Date.now()}`, {
-		cache: "no-store",
-		headers: { Accept: "application/json" },
-	});
-
-	if (!response.ok) return null;
-
-	const data: unknown = await response.json();
-	if (
-		typeof data === "object" &&
-		data !== null &&
-		"version" in data &&
-		typeof data.version === "string"
-	) {
-		return data.version;
-	}
-
-	return null;
-}
 
 function useBundleUpdateAvailable() {
 	const currentBundleVersionRef = useRef(CURRENT_BUNDLE_VERSION);
@@ -77,20 +68,27 @@ export function BundleUpdatePrompt() {
 	// this bundle is out of date.
 	const bundleUpdated = useBundleUpdateAvailable();
 	const realtimeStatus = useRealtimeStatus();
-	const updateAvailable = bundleUpdated || realtimeStatus === "unsupported";
+	const failed = useSyncExternalStore(subscribeAssets, assetUnavailable);
+	const blocked = useSyncExternalStore(subscribeAssets, reloadBlocked);
+	const updateAvailable =
+		failed || bundleUpdated || realtimeStatus === "unsupported";
 
 	return (
 		updateAvailable && (
 			<div className="fixed bottom-4 left-1/2 z-[60] -translate-x-1/2">
 				<Notice className="items-center" tone={"info"} announce="status">
-					New version available
-					<Button
-						variant="primary"
-						size="sm"
-						onPress={() => window.location.reload()}
-					>
-						Reload
-					</Button>
+					{failed ? "Some files are unavailable" : "New version available"}
+					{blocked ? (
+						" Save or download your draft before reloading."
+					) : (
+						<Button
+							variant="primary"
+							size="sm"
+							onPress={() => window.location.reload()}
+						>
+							Reload
+						</Button>
+					)}
 				</Notice>
 			</div>
 		)

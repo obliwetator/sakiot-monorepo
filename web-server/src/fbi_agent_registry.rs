@@ -94,20 +94,24 @@ pub async fn agent_address_for_guild(
     pool: &Pool<Postgres>,
     registry: &AgentGrpcRegistry,
     guild_id: i64,
-) -> String {
-    let address = match agent_grpc_address_for_guild(pool, guild_id).await {
-        Ok(address) => address,
-        Err(err) => {
-            warn!(
-                guild_id,
-                "failed to resolve the agent owning this guild; falling back to the registry: {}",
-                err,
-            );
-            None
-        }
-    };
-
-    resolve_agent_address(address.as_deref(), &registry.active_address())
+) -> Result<String, AppError> {
+    let address = agent_grpc_address_for_guild(pool, guild_id)
+        .await
+        .map_err(|err| {
+            warn!(guild_id, error=%err, "could not establish voice ownership");
+            AppError::BotUnavailable("Agent lookup failed".into())
+        })?;
+    // Only legacy installations without a database-advertised endpoint
+    // need the systemd registry. Never send a request to a warming pod.
+    if address.is_none() && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM bot_instances WHERE grpc_address IS NOT NULL OR accepting_work IS NOT NULL)")
+        .fetch_one(pool).await.map_err(|_| AppError::BotUnavailable("Agent lookup failed".into()))? {
+        return Err(AppError::BotUnavailable("No eligible agent".into()));
+    }
+    Ok(resolve_agent_address(
+        address.as_deref(),
+        &registry.active_address(),
+    ))
 }
 
 /// Pure routing decision, split out so the fallback is testable without a database.
@@ -125,30 +129,15 @@ async fn agent_grpc_address_for_guild(
     pool: &Pool<Postgres>,
     guild_id: i64,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar!(
+    sqlx::query_scalar::<_, Option<String>>(
         "SELECT COALESCE(
-                  (SELECT b.grpc_address
-                     FROM voice_session_leases v
-                     JOIN bot_instances b ON b.instance_id = v.owner_instance_id
-                    WHERE v.guild_id = $1
-                      AND v.heartbeat_at > now() - interval '120 seconds'
-                      AND b.heartbeat_at > now() - interval '120 seconds'
-                      AND b.state <> 'stopped'
-                      AND b.grpc_address IS NOT NULL
-                    LIMIT 1),
-                  (SELECT b.grpc_address
-                     FROM bot_instances b
-                    WHERE b.state = 'active'
-                      AND b.heartbeat_at > now() - interval '120 seconds'
-                      AND b.grpc_address IS NOT NULL
-                    ORDER BY b.started_at DESC
-                    LIMIT 1)
-                )",
-        guild_id
+            (SELECT grpc_address FROM live_voice_owners WHERE guild_id=$1),
+            (SELECT grpc_address FROM eligible_bot_instances WHERE grpc_address IS NOT NULL
+                ORDER BY active_since DESC, instance_id LIMIT 1))",
     )
-    .fetch_optional(pool)
+    .bind(guild_id)
+    .fetch_one(pool)
     .await
-    .map(Option::flatten)
 }
 
 #[post("/internal/fbi-agent/grpc-endpoints")]
@@ -311,6 +300,40 @@ mod tests {
 
         assert_eq!(resolve_agent_address(None, registry), registry);
         assert_eq!(resolve_agent_address(Some("   "), registry), registry);
+    }
+
+    #[sqlx::test(migrations = "../sakiot-db/migrations")]
+    async fn warming_never_receives_a_jam_even_if_registered(
+        pool: PgPool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        seed_handoff(&pool).await?;
+        sqlx::query("UPDATE bot_instances SET accepting_work=false, activated_at=CASE WHEN instance_id='old' THEN now() END").execute(&pool).await?;
+        let registry = AgentGrpcRegistry::new("127.0.0.1:40123", None);
+        assert_eq!(
+            super::agent_address_for_guild(&pool, &registry, GUILD).await?,
+            "http://127.0.0.1:40000"
+        );
+        assert!(
+            super::agent_address_for_guild(&pool, &registry, GUILD + 1)
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE bot_instances SET accepting_work=true,activated_at=now() WHERE instance_id='new'").execute(&pool).await?;
+        assert_eq!(
+            super::agent_address_for_guild(&pool, &registry, GUILD + 1).await?,
+            "http://127.0.0.1:40123"
+        );
+        assert_eq!(
+            super::agent_address_for_guild(&pool, &registry, GUILD).await?,
+            "http://127.0.0.1:40000"
+        );
+        pool.close().await;
+        assert!(
+            super::agent_address_for_guild(&pool, &registry, GUILD)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[sqlx::test(migrations = "../sakiot-db/migrations")]

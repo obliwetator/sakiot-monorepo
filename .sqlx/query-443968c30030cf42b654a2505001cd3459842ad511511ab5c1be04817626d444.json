@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE bot_instances\n            SET state = 'stopped', accepting_work=NULL, activated_at=NULL, heartbeat_at = now()\n          WHERE instance_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "443968c30030cf42b654a2505001cd3459842ad511511ab5c1be04817626d444"
+}

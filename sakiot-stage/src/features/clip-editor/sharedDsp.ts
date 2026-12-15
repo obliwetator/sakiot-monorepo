@@ -1,3 +1,4 @@
+import { reportAssetFailure } from "../../app/assetRecovery";
 import type { TimelineSegment } from "./model";
 import {
 	browserSegmentBytes,
@@ -382,6 +383,7 @@ function handleWorkerMessage(event: MessageEvent<SharedDspWorkerResponse>) {
 }
 
 function failWorker(message: string) {
+	if (!ready) reportAssetFailure();
 	failed = true;
 	ready = false;
 	worker?.terminate();

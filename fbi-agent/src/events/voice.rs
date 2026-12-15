@@ -133,6 +133,9 @@ pub async fn voice_state_update(
     old_state: Option<serenity::model::prelude::VoiceState>,
     new_state: serenity::model::prelude::VoiceState,
 ) {
+    if !handler.runtime.admits_work() && !handler.runtime.is_draining() {
+        return;
+    }
     let is_own_bot = new_state.user_id == ctx.cache.current_user().id;
     let is_bot = is_own_bot
         || new_state
@@ -158,7 +161,7 @@ pub async fn voice_state_update(
             .await;
     }
 
-    if is_own_bot {
+    if is_own_bot && handler.runtime.maintains_caches() {
         bot_log::own_voice_state(handler, &ctx, old_state.as_ref(), &new_state).await;
     }
     if !should_process_voice_transition(is_own_bot, is_bot) {
@@ -266,6 +269,7 @@ pub(crate) fn spawn_reconciliation(
         loop {
             tokio::select! {
                 _ = interval.tick() => reconcile_voice_sessions(&custom).await,
+                _ = custom.runtime.reconcile.notified() => reconcile_voice_sessions(&custom).await,
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
                         return;
@@ -277,6 +281,9 @@ pub(crate) fn spawn_reconciliation(
 }
 
 async fn reconcile_voice_sessions(custom: &crate::Custom) {
+    if !custom.runtime.admits_work() && !custom.runtime.is_draining() {
+        return;
+    }
     // Serenity updates its cache before invoking event handlers. Reconcile
     // metrics from that independent snapshot so a skipped handler cannot keep
     // stale presence and start-time entries indefinitely.
@@ -300,30 +307,43 @@ async fn reconcile_voice_sessions(custom: &crate::Custom) {
         }
     }
 
-    match crate::database::logical_recordings::recover_stale_sessions(
-        &custom.pool,
-        chrono::Utc::now().timestamp_millis(),
-        crate::heartbeat::STALE_AFTER_SECONDS,
-        None,
-    )
-    .await
-    {
-        Ok(report)
-            if report.stale_pending_released > 0
-                || report.stale_active_finalized > 0
-                || report.overdue_finalized > 0 =>
-        {
-            warn!(
-                stale_pending_released = report.stale_pending_released,
-                stale_active_finalized = report.stale_active_finalized,
-                overdue_finalized = report.overdue_finalized,
-                "logical recording reconciliation repaired stale state"
-            );
+    if custom.runtime.maintains_caches() {
+        if let Err(e) = crate::database::runtime::prune_interactions(&custom.pool).await {
+            warn!(error=%e,"interaction pruning failed");
         }
-        Ok(_) => {}
-        Err(err) => warn!("logical recording reconciliation failed: {}", err),
+        match crate::database::logical_recordings::recover_stale_sessions(
+            &custom.pool,
+            chrono::Utc::now().timestamp_millis(),
+            crate::heartbeat::STALE_AFTER_SECONDS,
+            None,
+        )
+        .await
+        {
+            Ok(report)
+                if report.stale_pending_released > 0
+                    || report.stale_active_finalized > 0
+                    || report.overdue_finalized > 0 =>
+            {
+                // An abandoned fragment may have looked live at startup. Never
+                // repeat the startup purge here, only mark expired rows.
+                if report.stale_active_finalized > 0
+                    && let Err(err) =
+                        crate::database::recordings::mark_zombie_recordings_reaped(&custom.pool)
+                            .await
+                {
+                    warn!(error=%err, "failed to close abandoned fragments");
+                }
+                warn!(
+                    stale_pending_released = report.stale_pending_released,
+                    stale_active_finalized = report.stale_active_finalized,
+                    overdue_finalized = report.overdue_finalized,
+                    "logical recording reconciliation repaired stale state"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => warn!("logical recording reconciliation failed: {}", err),
+        }
     }
-
     let Some(registry) = coordinator_registry(&custom.data).await else {
         warn!("voice coordinator registry missing during reconciliation");
         return;
@@ -412,6 +432,13 @@ async fn route_once_locked(
     trigger: &'static str,
     allow_empty_debounce: bool,
 ) -> RouteAttempt {
+    // Recheck after waiting on the guild lock, including retries and empty timers.
+    if !runtime.admits_work() && !runtime.lease_fresh(guild_id) {
+        return RouteAttempt::Stable;
+    }
+    if runtime.leases.contains_key(&guild_id) && !runtime.lease_fresh(guild_id) {
+        return RouteAttempt::Stable;
+    }
     let populations = match population_snapshot(ctx, guild_id) {
         Some(populations) => populations,
         None => {
@@ -666,12 +693,7 @@ fn population_snapshot(ctx: &Context, guild_id: GuildId) -> Option<Vec<ChannelPo
 }
 
 async fn current_bot_channel(ctx: &Context, guild_id: GuildId) -> Option<ChannelId> {
-    if let Some(guild) = ctx.cache.guild(guild_id) {
-        return guild
-            .voice_states
-            .get(&ctx.cache.current_user().id)
-            .and_then(|state| state.channel_id);
-    }
+    // The gateway cache also sees another process's connection.
     let manager = songbird::get(ctx).await?;
     let call = manager.get(guild_id)?;
     let channel = call.lock().await.current_channel()?;
@@ -737,7 +759,7 @@ async fn track_active_voice_state_metrics(
     new_state: &serenity::model::prelude::VoiceState,
     is_bot: bool,
 ) {
-    if handler.runtime.is_draining() {
+    if !handler.runtime.maintains_caches() {
         return;
     }
 
@@ -772,18 +794,18 @@ async fn track_active_voice_state_metrics(
 
 async fn should_skip_voice_state_for_lease(handler: &Handler, guild_id: Option<GuildId>) -> bool {
     let Some(guild_id) = guild_id else {
-        return handler.runtime.is_draining();
+        return !handler.runtime.admits_work();
     };
 
     match crate::deployment::active_lease_owner(&handler.database, guild_id).await {
         Ok(Some(owner)) => owner != handler.runtime.config().instance_id,
-        Ok(None) => handler.runtime.is_draining(),
+        Ok(None) => !handler.runtime.admits_work(),
         Err(err) => {
             warn!(
                 guild_id = guild_id.get(),
                 "failed to inspect voice lease before voice-state routing: {}", err
             );
-            handler.runtime.is_draining()
+            true
         }
     }
 }

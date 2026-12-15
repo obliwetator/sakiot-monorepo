@@ -7,7 +7,7 @@ use serenity::{
 use sqlx::{Pool, Postgres};
 use tracing::info;
 
-use crate::{commands, database, events};
+use crate::events;
 
 pub struct Handler {
     pub(crate) database: Pool<Postgres>,
@@ -57,6 +57,7 @@ impl EventHandler for Handler {
     }
 
     async fn resume(&self, ctx: Context, _: serenity::model::event::ResumedEvent) {
+        self.runtime.gateway(true);
         Self::with_metrics(&ctx, |m| m.record_gateway_resume()).await;
     }
 
@@ -156,10 +157,26 @@ impl EventHandler for Handler {
 
     async fn ready(&self, ctx: Context, ready: Ready) {
         info!("{} is connected!", ready.user.name);
-        if self.runtime.maintains_caches() {
-            database::update_guild_present(ready.guilds, &self.database).await;
+        ctx.data
+            .write()
+            .await
+            .insert::<crate::events::voice::VoiceContextKey>(ctx.clone());
+        {
+            let mut a = self.runtime.admission();
+            a.reset();
+            a.cache = ready.guilds.iter().all(|g| ctx.cache.guild(g.id).is_some());
         }
-        commands::register_global_commands(&ctx).await;
+        self.runtime.gateway(true);
+    }
+
+    async fn shard_stage_update(
+        &self,
+        _ctx: Context,
+        event: serenity::gateway::ShardStageUpdateEvent,
+    ) {
+        if event.new != serenity::gateway::ConnectionStage::Connected {
+            self.runtime.gateway(false);
+        }
     }
 
     async fn user_update(

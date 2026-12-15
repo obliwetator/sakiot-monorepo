@@ -11,8 +11,14 @@ pub async fn pause_session(pool: &Pool<Postgres>, request: PauseRequest<'_>) -> 
                 (EXTRACT(EPOCH FROM absolute_cap_deadline_at) * 1000)::bigint AS cap_ms
            FROM recording_sessions
           WHERE id = $1
+            AND (state = 'pending' OR owner_instance_id = $2)
+            AND (EXISTS (SELECT FROM live_voice_owners v WHERE v.guild_id=recording_sessions.guild_id
+                         AND v.owner_instance_id=$2 FOR SHARE)
+              OR EXISTS (SELECT FROM bot_instances WHERE instance_id=$2 AND accepting_work IS NULL AND state <> 'stopped')
+              OR (state='pending' AND EXISTS (SELECT FROM eligible_bot_instances WHERE instance_id=$2)
+                  AND NOT EXISTS (SELECT FROM live_voice_owners WHERE guild_id=recording_sessions.guild_id)))
           FOR UPDATE"#,
-        request.recording_session_id
+        request.recording_session_id, request.owner_instance_id
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -236,6 +242,9 @@ pub async fn resume_pending_user(
     owner_instance_id: &str,
 ) -> DbResult<Option<i64>> {
     let mut tx = pool.begin().await?;
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", guild_id)
+        .execute(&mut *tx)
+        .await?;
     // A logical session must never be reopened in a channel the guild excludes
     // from recording. This is the data-layer counterpart to the recorder
     // actor's in-memory suspension flag.
@@ -254,10 +263,11 @@ pub async fn resume_pending_user(
         // query's shape, which must fail closed rather than read as permitted.
         Some(None) => return Err(sqlx::Error::RowNotFound.into()),
     };
-    if excluded {
+    if excluded || crate::database::opt_outs::is_opted_out(&mut *tx, guild_id, user_id).await? {
         tx.commit().await?;
         return Ok(None);
     }
+    require_voice_owner(&mut tx, guild_id, owner_instance_id).await?;
     lock_user_session(&mut tx, guild_id, user_id).await?;
     expire_user_pending_in_tx(&mut tx, guild_id, user_id, at_ms).await?;
     let row = select_open_session(&mut tx, guild_id, user_id).await?;

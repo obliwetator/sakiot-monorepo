@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE audio_files\n            SET end_ts = COALESCE(end_ts, start_ts),\n                reaped = TRUE,\n                finalize_reason_id = $3\n          WHERE id = $1\n            AND recording_owner_instance_id = $2\n            AND end_ts IS NULL\n         RETURNING recording_session_id, segment_index, channel_id, end_ts",
+  "query": "UPDATE audio_files\n            SET end_ts = COALESCE(end_ts, start_ts),\n                reaped = TRUE,\n                finalize_reason_id = $3\n          WHERE id = $1\n            AND recording_owner_instance_id = $2\n            AND (EXISTS (SELECT FROM live_voice_owners v\n                         WHERE v.guild_id=audio_files.guild_id AND v.owner_instance_id=$2 FOR SHARE)\n              OR EXISTS (SELECT FROM bot_instances b WHERE b.instance_id=$2\n                         AND b.accepting_work IS NULL AND b.state <> 'stopped'))\n            AND end_ts IS NULL\n         RETURNING recording_session_id, segment_index, channel_id, end_ts",
   "describe": {
     "columns": [
       {
@@ -62,5 +62,5 @@
       true
     ]
   },
-  "hash": "458304196f3f22d5b19e15be04ce53ce2c48743ec4c1e181dd9583f206b6ac09"
+  "hash": "5c84f6fd3a25a61a6f0c0a464c0a398197cb942c012be50d683b92447e3402e7"
 }

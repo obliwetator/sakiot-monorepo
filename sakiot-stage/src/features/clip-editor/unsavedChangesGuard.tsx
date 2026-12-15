@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { useBlocker } from "react-router-dom";
+import { protectDraft } from "../../app/assetRecovery";
 import { BaseDialog } from "../../shared/BaseDialog";
 import { Button } from "../../shared/ui";
 import type { DraftStatus } from "./draftPersistence";
@@ -19,6 +20,10 @@ export function useUnsavedChangesGuard(draft: {
 	download: () => void;
 }) {
 	const { persisted, flush } = draft;
+	const unsafe =
+		!persisted ||
+		["saving", "failed", "conflict", "damaged"].includes(draft.status.kind);
+	useLayoutEffect(() => (unsafe ? protectDraft() : undefined), [unsafe]);
 	const blocker = useBlocker(
 		({ currentLocation, nextLocation }) =>
 			(currentLocation.pathname !== nextLocation.pathname ||

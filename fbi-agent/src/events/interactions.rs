@@ -16,8 +16,9 @@ use crate::commands::voice_controls::{ClipPlayer, play_clip};
 use crate::event_handler::Handler;
 
 pub async fn interaction_create(_self: &Handler, ctx: Context, interaction: Interaction) {
-    if should_skip_interaction(_self, &interaction).await {
-        warn!("Ignoring interaction because another instance owns this guild");
+    if (!_self.runtime.admits_work() && !_self.runtime.is_draining())
+        || should_skip_interaction(_self, &interaction).await
+    {
         return;
     }
 
@@ -300,19 +301,22 @@ async fn should_skip_interaction(handler: &Handler, interaction: &Interaction) -
         _ => None,
     };
 
-    let Some(guild_id) = guild_id else {
-        return handler.runtime.is_draining();
-    };
-
-    match crate::deployment::active_lease_owner(&handler.database, guild_id).await {
-        Ok(Some(owner)) => owner != handler.runtime.config().instance_id,
-        Ok(None) => handler.runtime.is_draining(),
-        Err(err) => {
-            warn!(
-                guild_id = guild_id.get(),
-                "failed to inspect voice lease before interaction routing: {}", err
-            );
-            handler.runtime.is_draining()
+    // Autocomplete also needs one Discord response, without a business mutation.
+    let claim = crate::database::runtime::claim_interaction(
+        &handler.database,
+        &handler.runtime,
+        guild_id,
+        interaction.id().to_i64(),
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(1), claim).await {
+        Ok(Ok(won)) => !won,
+        Ok(Err(e)) => {
+            warn!(error=%e,"interaction claim failed");
+            true
+        }
+        Err(_) => {
+            warn!("interaction claim timed out");
+            true
         }
     }
 }

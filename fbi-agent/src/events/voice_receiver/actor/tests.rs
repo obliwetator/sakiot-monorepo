@@ -113,6 +113,7 @@ fn detached_actor(guild: u64, metrics: Arc<crate::BotMetrics>, pool: PgPool) -> 
         metrics,
         guild_metrics,
         channel_metrics,
+        runtime: None,
         recording_owner_instance_id: "test-instance".to_string(),
         recorder_id: "test-recorder".to_string(),
         unfinalized: Vec::new(),

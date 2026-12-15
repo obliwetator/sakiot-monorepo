@@ -93,7 +93,13 @@ check_environment() {
         -e JWT_ACCESS_SECRET=smoke-access -e JWT_REFRESH_SECRET=smoke-refresh \
         -e DISCORD_CLIENT_ID=1 -e DISCORD_CLIENT_SECRET=smoke "${ref[web]}"
     curl -fsS "$url/livez" | jq -e --arg rev "$revision" '.status=="alive" and .release_id==$rev'
-    curl -fsS "$url/healthz" | jq -e '.database=="ready" and .failed_workers==[]'
+    # An older, reused production candidate can still have the legacy readyz body.
+    curl -fsS "$url/readyz" | jq -e --arg rev "$revision" '.release_id==$rev and .failed_workers==[] and (.status=="ready" or .status=="ok")'
+    status=$(curl -sS -o "$tmp/health" -w '%{http_code}' "$url/healthz")
+    jq -e --arg rev "$revision" --arg status "$status" '
+        .release_id==$rev and .database=="ready" and .failed_workers==[] and
+        (($status=="200" and .status=="ok") or
+         ($status=="503" and .status=="unavailable" and (.queues|type)=="object"))' "$tmp/health"
     # The dev-only route exists in staging and rejects unconfigured logins.
     status=$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/dev_login")
     case "$env:$status" in

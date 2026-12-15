@@ -95,6 +95,33 @@ pub async fn create_fragment(
     create_fragment_in(pool, guild_id, channel_id, user_id, now, owner, &root).await
 }
 
+async fn require_voice_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    guild_id: i64,
+    owner_instance_id: &str,
+) -> DbResult<()> {
+    // Hold the lease through commit. A successor cannot claim the guild
+    // between the check and opening a new fragment after an outage.
+    let allowed = sqlx::query_scalar!(
+        r#"SELECT (EXISTS (SELECT FROM live_voice_owners
+                       WHERE guild_id=$1 AND owner_instance_id=$2 FOR SHARE)
+                  OR EXISTS (SELECT FROM bot_instances WHERE instance_id=$2
+                       AND accepting_work IS NULL AND state <> 'stopped')) AS "allowed!""#,
+        guild_id,
+        owner_instance_id
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !allowed {
+        return Err(DbError::UnexpectedRows {
+            operation: "verify recording owner",
+            expected: 1,
+            actual: 0,
+        });
+    }
+    Ok(())
+}
+
 pub async fn create_fragment_in(
     pool: &Pool<Postgres>,
     guild_id: i64,
@@ -127,6 +154,7 @@ pub async fn create_fragment_in(
     if crate::database::opt_outs::is_opted_out(&mut *tx, guild_id, user_id).await? {
         return Err(DbError::RecordingOptedOut);
     }
+    require_voice_owner(&mut tx, guild_id, owner_instance_id).await?;
     // In this transaction, so nobody is recorded without a notice on its way.
     crate::database::recording_notices::queue(&mut *tx, guild_id, channel_id, user_id).await?;
     lock_user_session(&mut tx, guild_id, user_id).await?;

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE voice_session_leases\n            SET channel_id = $3, updated_at = now()\n          WHERE guild_id = $1 AND owner_instance_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9e040652165b75456e4351314e9cab0b599fe808af7809b4b80c11d1b465286c"
+}

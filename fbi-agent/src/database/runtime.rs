@@ -10,6 +10,7 @@ use crate::runtime::RuntimeState;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum VoiceLeaseClaim {
+    Closed,
     Claimed,
     OwnedByOther(String),
 }
@@ -39,50 +40,140 @@ fn file_modified_ms(path: &Path) -> Option<i64> {
 }
 
 pub async fn upsert_instance(pool: &Pool<Postgres>, runtime: &RuntimeState) -> DbResult<()> {
-    sqlx::query!(
-        "INSERT INTO bot_instances (instance_id, role, state, grpc_address, heartbeat_at, started_at)
-         VALUES ($1, $2, $3, $4, now(), now())
-         ON CONFLICT (instance_id) DO UPDATE
-            SET role = EXCLUDED.role,
-                state = EXCLUDED.state,
-                grpc_address = EXCLUDED.grpc_address,
-                heartbeat_at = now()",
-        runtime.config().instance_id,
-        runtime.role().as_str(),
-        if runtime.is_draining() {
-            "draining"
-        } else {
-            "active"
-        },
-        runtime.config().grpc_address.as_deref()
-    )
-    .execute(pool)
-    .await?;
+    let _guard = runtime.publication.lock().await;
+    let mut conn = pool.acquire().await?;
+    publish(&mut conn, runtime, runtime.admits_work()).await
+}
 
+async fn publish(
+    conn: &mut sqlx::PgConnection,
+    runtime: &RuntimeState,
+    eligible: bool,
+) -> DbResult<()> {
+    let config = runtime.config();
+    let draining = runtime.is_draining();
+    sqlx::query!(
+        "INSERT INTO bot_instances (instance_id, role, state, grpc_address, heartbeat_at, started_at,
+                                    accepting_work, activated_at, release_id, pod_name, image_revision)
+         VALUES ($1,$2,$3,$4,now(),now(),$5,CASE WHEN $5 THEN now() END,$6,$7,$8)
+         ON CONFLICT (instance_id) DO UPDATE SET
+            role=EXCLUDED.role, state=EXCLUDED.state, grpc_address=EXCLUDED.grpc_address,
+            heartbeat_at=now(), accepting_work=EXCLUDED.accepting_work,
+            activated_at=CASE WHEN bot_instances.state='stopped' THEN EXCLUDED.activated_at
+                ELSE coalesce(bot_instances.activated_at,EXCLUDED.activated_at) END,
+            release_id=EXCLUDED.release_id, pod_name=EXCLUDED.pod_name, image_revision=EXCLUDED.image_revision",
+        config.instance_id, if draining {"drain"} else {"active"},
+        if draining {"draining"} else {"active"},
+        config.grpc_address, eligible && !draining, config.release_id,config.pod_name,config.image_revision
+    ).execute(conn).await?;
     Ok(())
 }
 
-pub async fn heartbeat_instance_and_leases(
+pub(crate) async fn leader(conn: &mut sqlx::PgConnection, id: &str) -> DbResult<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT instance_id=$1 FROM eligible_bot_instances
+        ORDER BY active_since, instance_id LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .unwrap_or(false))
+}
+
+pub(crate) async fn heartbeat(
     pool: &Pool<Postgres>,
     runtime: &RuntimeState,
-) -> DbResult<()> {
-    upsert_instance(pool, runtime).await?;
-
-    sqlx::query!(
-        "UPDATE voice_session_leases
-            SET state = $2, heartbeat_at = now()
-          WHERE owner_instance_id = $1",
-        runtime.config().instance_id,
-        if runtime.is_draining() {
-            "draining"
-        } else {
-            "active"
-        }
+    media: bool,
+    confirmed: &[i64],
+) -> DbResult<Vec<i64>> {
+    let _guard = runtime.publication.lock().await;
+    let id = &runtime.config().instance_id;
+    // Eligibility, lease renewal and election must all succeed before making
+    // this heartbeat visible to another bot or to web routing.
+    let mut tx = pool.begin().await?;
+    let first_pod_check = runtime.config().pod_name.is_some()
+        && !runtime.is_draining()
+        && !runtime.admission().activated;
+    if first_pod_check {
+        // Two simultaneous cold starts must not both see an empty registry.
+        sqlx::query("SELECT pg_advisory_xact_lock(114677331,2)")
+            .execute(&mut *tx)
+            .await?;
+    }
+    let incumbent = first_pod_check
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM eligible_bot_instances WHERE instance_id<>$1)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let (epoch, eligible) = {
+        let mut a = runtime.admission();
+        let ready =
+            !runtime.is_draining() && a.check(tokio::time::Instant::now(), incumbent, media);
+        (a.epoch, ready)
+    };
+    publish(&mut tx, runtime, eligible).await?;
+    let rows = sqlx::query_scalar::<_, i64>(
+        "UPDATE voice_session_leases SET heartbeat_at=now(), state=$2
+          WHERE owner_instance_id=$1 AND guild_id=ANY($3)
+            AND heartbeat_at>now()-interval '120 seconds' RETURNING guild_id",
     )
+    .bind(id)
+    .bind(if runtime.is_draining() {
+        "draining"
+    } else {
+        "active"
+    })
+    .bind(confirmed)
+    .fetch_all(&mut *tx)
+    .await?;
+    let primary = eligible && leader(&mut tx, id).await?;
+    if eligible && runtime.admission().epoch != epoch {
+        publish(&mut tx, runtime, false).await?;
+    }
+    tx.commit().await?;
+    let changed = runtime.admission().committed(epoch, eligible, primary);
+    if eligible && !runtime.admits_work() {
+        publish(&mut *pool.acquire().await?, runtime, false).await?;
+    } else if changed {
+        runtime.reconcile.notify_one();
+        if primary {
+            runtime.refresh_shared.notify_one();
+        }
+    }
+    Ok(rows)
+}
+
+pub(crate) async fn claim_interaction(
+    pool: &Pool<Postgres>,
+    runtime: &RuntimeState,
+    guild: Option<GuildId>,
+    interaction: i64,
+) -> DbResult<bool> {
+    // Ownership and the unique insert share one snapshot. No handler may
+    // acknowledge or perform an external side effect until this commits.
+    let result = sqlx::query(
+        "INSERT INTO discord_interaction_claims(interaction_id)
+         SELECT $1 WHERE COALESCE(
+            (SELECT owner_instance_id=$2 AND $5 FROM live_voice_owners WHERE guild_id=$3),
+            $4 AND EXISTS(SELECT FROM eligible_bot_instances WHERE instance_id=$2))
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(interaction)
+    .bind(&runtime.config().instance_id)
+    .bind(guild.map(|g| g.to_i64()))
+    .bind(runtime.admits_work())
+    .bind(guild.is_some_and(|g| runtime.lease_fresh(g)))
     .execute(pool)
     .await?;
+    Ok(result.rows_affected() == 1)
+}
 
-    Ok(())
+pub(crate) async fn prune_interactions(pool: &Pool<Postgres>) -> DbResult<u64> {
+    Ok(sqlx::query("DELETE FROM discord_interaction_claims WHERE interaction_id IN
+        (SELECT interaction_id FROM discord_interaction_claims WHERE claimed_at<now()-interval '1 day'
+         ORDER BY claimed_at LIMIT 1000)").execute(pool).await?.rows_affected())
 }
 
 pub async fn claim_voice_session(
@@ -91,39 +182,31 @@ pub async fn claim_voice_session(
     guild_id: GuildId,
     channel_id: ChannelId,
 ) -> DbResult<VoiceLeaseClaim> {
-    let stale_after_seconds = crate::heartbeat::STALE_AFTER_SECONDS as f64;
-    let result = sqlx::query!(
-        "INSERT INTO voice_session_leases
-            (guild_id, channel_id, owner_instance_id, state, heartbeat_at, started_at)
-         VALUES ($1, $2, $3, $4, now(), now())
-         ON CONFLICT (guild_id) DO UPDATE
-            SET channel_id = EXCLUDED.channel_id,
-                owner_instance_id = EXCLUDED.owner_instance_id,
-                state = EXCLUDED.state,
-                heartbeat_at = now()
-          WHERE voice_session_leases.owner_instance_id = EXCLUDED.owner_instance_id
-             OR voice_session_leases.heartbeat_at <= now() - ($5::double precision * interval '1 second')
-             OR NOT EXISTS (
-                SELECT 1
-                  FROM bot_instances b
-                 WHERE b.instance_id = voice_session_leases.owner_instance_id
-                   AND b.heartbeat_at > now() - ($5::double precision * interval '1 second')
-                   AND b.state <> 'stopped'
-             )",
-        guild_id.to_i64(),
-        channel_id.to_i64(),
-        runtime.config().instance_id,
-        if runtime.is_draining() {
-            "draining"
-        } else {
-            "active"
-        },
-        stale_after_seconds
-    )
-    .execute(pool)
-    .await?;
-
+    if !runtime.admits_work() {
+        return Ok(VoiceLeaseClaim::Closed);
+    }
+    let mut tx = pool.begin().await?;
+    let started = tokio::time::Instant::now();
+    if !runtime.admits_work() {
+        return Ok(VoiceLeaseClaim::Closed);
+    }
+    let result = sqlx::query(
+        "INSERT INTO voice_session_leases (guild_id, channel_id, owner_instance_id, state, heartbeat_at, started_at)
+         SELECT $1,$2,$3,'active',now(),now() WHERE EXISTS(SELECT FROM eligible_bot_instances WHERE instance_id=$3)
+         ON CONFLICT (guild_id) DO UPDATE SET channel_id=EXCLUDED.channel_id,
+            owner_instance_id=EXCLUDED.owner_instance_id, state='active', heartbeat_at=now(), started_at=now()
+         WHERE voice_session_leases.owner_instance_id=EXCLUDED.owner_instance_id
+            OR voice_session_leases.heartbeat_at<=now()-interval '120 seconds'
+            OR NOT EXISTS(SELECT FROM bot_instances b WHERE b.instance_id=voice_session_leases.owner_instance_id
+                AND b.heartbeat_at>now()-interval '120 seconds' AND b.state<>'stopped')")
+        .bind(guild_id.to_i64()).bind(channel_id.to_i64()).bind(&runtime.config().instance_id)
+        .execute(&mut *tx).await?;
+    if !runtime.admits_work() {
+        return Ok(VoiceLeaseClaim::Closed);
+    }
+    tx.commit().await?;
     if result.rows_affected() > 0 {
+        runtime.leases.insert(guild_id, started);
         return Ok(VoiceLeaseClaim::Claimed);
     }
 
@@ -148,6 +231,7 @@ pub async fn release_voice_session(
     .execute(pool)
     .await?;
 
+    runtime.leases.remove(&guild_id);
     Ok(result.rows_affected())
 }
 
@@ -159,7 +243,7 @@ pub async fn update_voice_session_channel(
 ) -> DbResult<u64> {
     let result = sqlx::query!(
         "UPDATE voice_session_leases
-            SET channel_id = $3, heartbeat_at = now(), updated_at = now()
+            SET channel_id = $3, updated_at = now()
           WHERE guild_id = $1 AND owner_instance_id = $2",
         guild_id.to_i64(),
         runtime.config().instance_id,
@@ -174,23 +258,12 @@ pub async fn active_lease_owner(
     pool: &Pool<Postgres>,
     guild_id: GuildId,
 ) -> DbResult<Option<String>> {
-    let stale_after_seconds = crate::heartbeat::STALE_AFTER_SECONDS as f64;
-    let row = sqlx::query_scalar!(
-        "SELECT v.owner_instance_id
-           FROM voice_session_leases v
-           JOIN bot_instances b ON b.instance_id = v.owner_instance_id
-          WHERE v.guild_id = $1
-            AND v.heartbeat_at > now() - ($2::double precision * interval '1 second')
-            AND b.heartbeat_at > now() - ($2::double precision * interval '1 second')
-            AND b.state <> 'stopped'
-          LIMIT 1",
-        guild_id.to_i64(),
-        stale_after_seconds
+    Ok(
+        sqlx::query_scalar("SELECT owner_instance_id FROM live_voice_owners WHERE guild_id=$1")
+            .bind(guild_id.to_i64())
+            .fetch_optional(pool)
+            .await?,
     )
-    .fetch_optional(pool)
-    .await?;
-
-    Ok(row)
 }
 
 pub async fn mark_instance_stopped(
@@ -291,7 +364,7 @@ pub async fn mark_instance_stopped(
 
     let instances_updated = sqlx::query!(
         "UPDATE bot_instances
-            SET state = 'stopped', heartbeat_at = now()
+            SET state = 'stopped', accepting_work=NULL, activated_at=NULL, heartbeat_at = now()
           WHERE instance_id = $1",
         runtime.config().instance_id
     )

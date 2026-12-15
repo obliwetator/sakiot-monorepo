@@ -18,6 +18,49 @@ test.beforeEach(async ({ page }) => {
 	await mockClipEditorApi(page);
 });
 
+async function missingChunk(page: Page) {
+	await page.evaluate(() =>
+		window.dispatchEvent(new Event("vite:preloadError")),
+	);
+}
+
+test("missing chunks allow one refresh of an old tab per bundle", async ({
+	page,
+}) => {
+	await page.route("**/version.json?*", (route) =>
+		route.fulfill({ json: { version: "next" } }),
+	);
+	await page.clock.setFixedTime(new Date("2026-01-01"));
+	await page.goto(SOURCE_EDITOR);
+	await expect(segmentCount(page, 1)).toBeVisible();
+	await page.clock.setFixedTime(new Date("2026-02-15"));
+	const navigation = page.waitForEvent(
+		"framenavigated",
+		(frame) => frame === page.mainFrame(),
+	);
+	await missingChunk(page);
+	await navigation;
+	await expect(segmentCount(page, 1)).toBeVisible();
+	expect(
+		await page.evaluate(() => sessionStorage.getItem("sakiot.reloaded.next")),
+	).toBe("1");
+	await missingChunk(page);
+	await expect(page.getByText(/Some files are unavailable/)).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "Reload", exact: true }),
+	).toBeVisible();
+});
+
+async function expectDraftProtected(page: Page) {
+	await missingChunk(page);
+	await expect(
+		page.getByText(/Save or download your draft before reloading/),
+	).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "Reload", exact: true }),
+	).toHaveCount(0);
+}
+
 function segmentCount(page: Page, count: number) {
 	return page.getByText(`${count} segment${count === 1 ? "" : "s"}`, {
 		exact: true,
@@ -174,6 +217,7 @@ test("a failed save is never shown as saved, and retry saves the latest edit", a
 	});
 	await expect(failure).toBeVisible();
 	await expectAccessibleMediaRoute(page);
+	await expectDraftProtected(page);
 
 	// Leaving asks first, and staying keeps the page.
 	await navigateTo(page, "Clip Editor");
@@ -250,6 +294,7 @@ test("two tabs cannot silently overwrite each other's draft", async ({
 	});
 	await expect(conflict).toBeVisible();
 	await expect(saveStatus(other, "Saving paused")).toBeVisible();
+	await expectDraftProtected(other);
 	await other.getByRole("button", { name: "+ Track" }).click();
 	expect(await storedSegments(other, GENERIC_DRAFT_KEY)).toBe(0);
 

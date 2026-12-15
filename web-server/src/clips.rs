@@ -8,7 +8,7 @@ use sakiot_permissions::Capabilities;
 use serde::{Deserialize, Serialize};
 
 use sqlx::{Pool, Postgres};
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 use crate::permissions::{AsRoleQuery, GuildAccess, require_capability};
 use crate::proto::jammer::JamData;
@@ -323,43 +323,16 @@ pub async fn play_clip(
     // blue/green drain is the old instance rather than the active one.
     let target_address =
         crate::fbi_agent_registry::agent_address_for_guild(pool.get_ref(), &registry, guild_id)
-            .await;
-    let active_address = registry.active_address();
-
-    let connected = match grpc_client::connect_jammer(target_address.clone()).await {
-        Ok(connected) => connected,
-        // An instance killed outright leaves its lease behind for up to the 120s
-        // staleness window, so retry the active one. Safe only here: nothing has been
-        // dispatched yet, so there is no risk of playing the clip twice.
-        Err(e) if target_address != active_address => {
+            .await?;
+    // The registry may name a different generation. Only dial the resolved
+    // owner and let the next request resolve a replacement after lease expiry.
+    let connected = grpc_client::connect_jammer(target_address.clone())
+        .await
+        .map_err(|e| {
             grpc_client::record_failure("jammer_connect");
-            warn!(
-                grpc_address = %target_address,
-                "Voice lease owner is unreachable; retrying the active agent: {}",
-                e,
-            );
-            grpc_client::connect_jammer(active_address.clone())
-                .await
-                .map_err(|e| {
-                    grpc_client::record_failure("jammer_connect");
-                    error!(
-                        grpc_address = %active_address,
-                        "Failed to connect to Jammer gRPC service: {}",
-                        e,
-                    );
-                    AppError::BotUnavailable(e.to_string())
-                })?
-        }
-        Err(e) => {
-            grpc_client::record_failure("jammer_connect");
-            error!(
-                grpc_address = %target_address,
-                "Failed to connect to Jammer gRPC service: {}",
-                e,
-            );
-            return Err(AppError::BotUnavailable(e.to_string()));
-        }
-    };
+            error!(grpc_address=%target_address, "Failed to connect to Jammer gRPC service: {}",e);
+            AppError::BotUnavailable(e.to_string())
+        })?;
     let (grpc_address, mut client) = connected;
 
     let started = std::time::Instant::now();

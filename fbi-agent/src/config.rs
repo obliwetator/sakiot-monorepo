@@ -61,19 +61,9 @@ fn website_url_from(origin: &str) -> Option<String> {
     (origin.starts_with("https://") || origin.starts_with("http://")).then(|| origin.to_string())
 }
 
-/// The address other services dial to reach this instance's gRPC server, published to
-/// `bot_instances.grpc_address` so the web server can route a jam to whichever instance
-/// owns a guild's voice connection.
-///
-/// `GRPC_ADDR` is a *bind* address — the deploy engine hands each release a fresh
-/// `127.0.0.1:<free port>` — so a wildcard bind has to be rewritten before it is
-/// published. `None` when it cannot be parsed; the gRPC server would already have
-/// failed to bind, and the column simply stays NULL.
-pub fn grpc_dial_addr() -> Option<String> {
-    dial_addr_from_bind(&grpc_addr())
-}
-
-fn dial_addr_from_bind(bind: &str) -> Option<String> {
+/// Systemd clients reach wildcard binds through loopback. Pods advertise
+/// their downward API IP instead (see RuntimeConfig).
+pub(crate) fn dial_addr_from_bind(bind: &str) -> Option<String> {
     let addr: SocketAddr = bind.parse().ok()?;
     if !addr.ip().is_unspecified() {
         return Some(addr.to_string());

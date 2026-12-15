@@ -49,7 +49,7 @@ pub(crate) fn spawn(
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    if !runtime.is_draining()
+                    if runtime.maintains_caches()
                         && let Err(error) = sender.deliver_next().await
                     {
                         warn!("recording notice delivery failed: {}", error);

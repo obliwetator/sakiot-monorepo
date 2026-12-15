@@ -548,15 +548,33 @@ systemd-analyze security sakiot-web.service
 
 ## Health, alerts and headers
 
-`/livez` is a dependency-free process check; point restart checks at it.
-`/readyz` and `/healthz`, used for routing and deploy checks, return 503 when:
+Use `/livez` for restarts. It answers without touching PostgreSQL or the workers.
+Use `/readyz` for HTTP routing. The server starts listening after pool and
+worker initialization. An exited worker makes it return 503. A shared backlog
+or a later database outage leaves the HTTP endpoint available.
 
-- PostgreSQL does not answer within two seconds;
-- a media, composition, archive or recording-deletion worker has exited;
-- a media, composition or permanent-deletion lease stays expired for two
-  minutes;
-- the oldest *due* queued job, or due archive work when B2 is enabled, is over
+Use `/healthz` for operational monitoring. It returns 503 when any of the
+following happens.
+
+- PostgreSQL fails to answer within two seconds.
+- A media, composition, archive or recording-deletion worker exits.
+- A media, composition or permanent-deletion lease stays expired for two minutes.
+- The oldest due queued job, or due archive work when B2 is enabled, is over
   an hour old. Scheduled retries count only from their retry time.
+
+The deploy engine and image smoke check read the response body even on a 503.
+They require the expected web release ID, a ready database and an empty
+`failed_workers` list. A queue-only 503 with a queue snapshot can pass so a
+corrective deployment can proceed. The `web_server_ready` gauge continues to
+report aggregate operational health.
+
+**Compatibility rollout.** Refresh the installed deploy engine with
+`sudo ops/update-deploy-engine.sh` from the reviewed checkout before relying
+on the new checks. Apply the additive bot admission migration through the
+regular CI release. Deploy the web reader and bot in systemd mode before
+enabling pod warm-up. See [bot configuration](../fbi-agent/README.md#bot-admission).
+Leave the schema in place during binary rollback. The existing migration
+compatibility check still applies when crossing this migration.
 
 A missing or conflicted archive object, or a permanent deletion that has
 exhausted its retries, is reported without making the instance unready: the

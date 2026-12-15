@@ -35,7 +35,7 @@ impl Admin for FbiAgentGrpc {
         info!(reason = %reason, "admin requested drain cancellation");
         if !self.data_cache.runtime.cancel_drain() {
             return Err(Status::failed_precondition(
-                "force shutdown cannot be cancelled",
+                "this drain cannot be cancelled",
             ));
         }
         crate::deployment::heartbeat_instance_and_leases(
@@ -45,17 +45,8 @@ impl Admin for FbiAgentGrpc {
         .await
         .map_err(|err| Status::internal(format!("database error: {err}")))?;
 
-        // A cancelled drain is a rolled-back deploy: this instance skipped
-        // guild-cache writes while draining, and the replacement that covered
-        // them is gone. Resync now rather than at the next periodic tick.
-        let custom = self.data_cache.clone();
-        tokio::spawn(async move {
-            if let Err(err) = crate::database::guild_cache::resync_guild_cache(&custom).await {
-                tracing::error!(error = %err, "guild cache resync after cancelled drain failed");
-            }
-            // The replacement that claimed the projections is going away.
-            custom.projections.refresh_all(&custom.cache).await;
-        });
+        // The next confirmed heartbeat re-elects the writer and resyncs
+        // caches, including after a legacy rollback.
         Ok(Response::new(self.status("drain cancelled").await))
     }
 
@@ -63,6 +54,10 @@ impl Admin for FbiAgentGrpc {
         &self,
         _request: Request<Empty>,
     ) -> Result<Response<DrainStatus>, Status> {
+        let runtime = &self.data_cache.runtime;
+        if !runtime.is_draining() && !runtime.admits_work() {
+            return Err(Status::unavailable("bot is not ready"));
+        }
         Ok(Response::new(self.status("ok").await))
     }
 

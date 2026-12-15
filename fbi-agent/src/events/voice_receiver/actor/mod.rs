@@ -64,6 +64,7 @@ struct RecorderActor {
     metrics: Arc<crate::BotMetrics>,
     guild_metrics: Arc<crate::GuildRecordingMetrics>,
     channel_metrics: Arc<crate::GuildRecordingMetrics>,
+    runtime: Option<Arc<crate::runtime::RuntimeState>>,
     recording_owner_instance_id: String,
     /// This actor's row in `recorder_heartbeats`. Every file it creates
     /// carries it, and a file is live only while this row is fresh, so a
@@ -95,6 +96,12 @@ struct RecorderActor {
 }
 
 impl RecorderActor {
+    fn lease_valid(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_none_or(|rt| rt.lease_fresh(self.guild_id))
+    }
+
     async fn run(
         mut self,
         mut rx: mpsc::Receiver<RecorderCommand>,
@@ -105,7 +112,8 @@ impl RecorderActor {
         let mut reaper = tokio::time::interval(REAPER_INTERVAL);
         let mut deadlines = tokio::time::interval(DEADLINE_INTERVAL);
 
-        loop {
+        let mut release_after_timeout = false;
+        while self.lease_valid() {
             tokio::select! {
                 biased;
                 changed = shutdown_rx.changed() => {
@@ -114,7 +122,7 @@ impl RecorderActor {
                     } else {
                         chrono::Utc::now().timestamp_millis()
                     };
-                    self.handle_voice_session_ended(at_ms).await;
+                    if self.lease_valid() { self.handle_voice_session_ended(at_ms).await; }
                     break;
                 }
                 command = rx.recv() => {
@@ -135,16 +143,28 @@ impl RecorderActor {
                 _ = deadlines.tick() => {
                     let now_ms = chrono::Utc::now().timestamp_millis();
                     if let Some(at_ms) = self.handle_deadlines(now_ms).await {
-                        self.handle_voice_session_ended(at_ms).await;
+                        release_after_timeout = true;
+                        if self.lease_valid() { self.handle_voice_session_ended(at_ms).await; }
                         break;
                     }
                 }
             }
         }
 
-        self.finalize_all_active_recordings(VoiceEventType::WriterClose, chrono::Utc::now())
-            .await;
-        self.retry_unfinalized().await;
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Release);
+        if self.lease_valid() {
+            self.finalize_all_active_recordings(VoiceEventType::WriterClose, chrono::Utc::now())
+                .await;
+            self.retry_unfinalized().await;
+        }
+        if release_after_timeout
+            && let Some(runtime) = &self.runtime
+            && let Err(err) =
+                crate::deployment::release_voice_session(&self.pool, runtime, self.guild_id).await
+        {
+            tracing::warn!(error=%err,"could not release expired voice session");
+        }
         self.end_recorder().await;
         self.recordings.clear();
         self.remove_from_registry().await;

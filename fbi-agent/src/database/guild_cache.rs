@@ -2,7 +2,6 @@ use crate::cast::ToI64;
 use crate::database::DbResult;
 use crate::event_handler::Handler;
 use serenity::{
-    all::UnavailableGuild,
     model::prelude::{Guild, GuildChannel, GuildId, PermissionOverwriteType, Role, RoleId, UserId},
     prelude::Context,
 };
@@ -593,13 +592,6 @@ pub(crate) async fn prune_stale_channels_for_test(
     prune_stale_channels(&mut connection, guild_id, channel_ids).await
 }
 
-pub async fn update_guild_present(guilds: Vec<UnavailableGuild>, pool: &Pool<Postgres>) {
-    let guild_ids: Vec<GuildId> = guilds.into_iter().map(|guild| guild.id).collect();
-    if let Err(err) = sync_present_guild_ids(pool, &guild_ids).await {
-        error!(error = %err, "failed to update present guilds");
-    }
-}
-
 /// `guilds_present` is exactly the bot's guild set: upsert the given ids and
 /// prune everything else.
 pub(crate) async fn sync_present_guild_ids(
@@ -652,20 +644,22 @@ pub(crate) fn spawn_cache_resync(
         .unwrap_or(DEFAULT_GUILD_CACHE_RESYNC_SECONDS);
 
     tokio::spawn(async move {
-        if interval_seconds == 0 {
-            return;
-        }
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_seconds));
+        let mut interval =
+            tokio::time::interval(std::time::Duration::from_secs(interval_seconds.max(1)));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        let mut initial_reap = true;
         loop {
             tokio::select! {
-                _ = interval.tick() => {
-                    // Ownership, not the drain state, decides projection
-                    // writes: a draining owner keeps its guilds current.
-                    custom.projections.refresh_all(&custom.cache).await;
-                    if !custom.runtime.maintains_caches() {
-                        continue;
+                _ = custom.runtime.refresh_shared.notified() => {
+                    if let Err(err)=take_over(&custom,&mut initial_reap).await {
+                        error!(error=%err,"shared duty takeover failed");
+                        custom.runtime.admission().leader=false;
                     }
+                }
+                _ = interval.tick(), if interval_seconds != 0 => {
+                    if !custom.runtime.maintains_caches() {continue;}
+                    custom.projections.refresh_all(&custom.cache).await;
                     if let Err(err) = resync_guild_cache(&custom).await {
                         error!(error = %err, "periodic guild cache resync failed");
                     }
@@ -678,4 +672,61 @@ pub(crate) fn spawn_cache_resync(
             }
         }
     })
+}
+
+// Called on activation, reconnect and election after an incumbent drains.
+// Holding a transaction-scoped lock serializes command registration across
+// processes. Recheck authority after acquiring it.
+async fn take_over(custom: &crate::Custom, initial_reap: &mut bool) -> DbResult<()> {
+    if !custom.runtime.maintains_caches() {
+        return Ok(());
+    }
+    let ctx = custom
+        .data
+        .read()
+        .await
+        .get::<crate::events::voice::VoiceContextKey>()
+        .cloned();
+    let Some(ctx) = ctx else {
+        return Ok(());
+    };
+    let mut tx = custom.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(114677331,1)")
+        .execute(&mut *tx)
+        .await?;
+    if !custom.runtime.maintains_caches()
+        || !super::runtime::leader(&mut tx, &custom.runtime.config().instance_id).await?
+    {
+        return Ok(());
+    }
+    crate::commands::register_global_commands(&ctx).await;
+    tx.commit().await?;
+    if !custom.runtime.maintains_caches() {
+        return Ok(());
+    }
+    // The operator's optional one-shot purge belongs only to startup.
+    if std::mem::take(initial_reap) {
+        crate::reaper::reap_zombie_recordings(&custom.pool).await?;
+    }
+    super::logical_recordings::recover_stale_sessions(
+        &custom.pool,
+        chrono::Utc::now().timestamp_millis(),
+        crate::heartbeat::STALE_AFTER_SECONDS,
+        None,
+    )
+    .await?;
+    if !custom.runtime.maintains_caches() {
+        return Ok(());
+    }
+    resync_guild_cache(custom).await?;
+    custom.projections.refresh_all(&custom.cache).await;
+    let guilds: Vec<_> = custom
+        .cache
+        .guilds()
+        .into_iter()
+        .filter_map(|g| custom.cache.guild(g).map(|v| v.to_owned()))
+        .collect();
+    crate::events::cache_ready::seed_voice_presence_metrics(&ctx, &guilds).await;
+    super::user_names::seed_from_guilds(&custom.pool, &guilds).await;
+    Ok(())
 }

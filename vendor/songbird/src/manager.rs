@@ -184,6 +184,13 @@ impl Songbird {
             .clone()
     }
 
+    /// Drop only this generation of the local call after losing a lease.
+    /// A gateway disconnect here could disconnect the new owner.
+    pub fn forget_local(&self, guild: GuildId, call: &Arc<Mutex<Call>>) {
+        self.calls
+            .remove_if(&guild, |_, current| Arc::ptr_eq(current, call));
+    }
+
     /// Creates an iterator for all [`Call`]s currently managed.
     pub fn iter(&self) -> Iter<'_> {
         Iter {

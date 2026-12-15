@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (SELECT FROM live_voice_owners\n                       WHERE guild_id=$1 AND owner_instance_id=$2 FOR SHARE)\n                  OR EXISTS (SELECT FROM bot_instances WHERE instance_id=$2\n                       AND accepting_work IS NULL AND state <> 'stopped')) AS \"allowed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allowed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c3f2570933937d995d5a6bacf4e0945185e46216426bb46741e216a42f671aa1"
+}

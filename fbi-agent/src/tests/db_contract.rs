@@ -72,12 +72,17 @@ fn test_runtime(instance_id: String) -> Arc<RuntimeState> {
 }
 
 fn test_runtime_at(instance_id: String, grpc_address: Option<String>) -> Arc<RuntimeState> {
-    RuntimeState::new(RuntimeConfig {
+    let runtime = RuntimeState::new(RuntimeConfig {
+        pod_name: None,
+        release_id: None,
+        image_revision: None,
         instance_id,
         grpc_address,
         initial_role: BotRole::Active,
         drain_timeout: Duration::from_secs(30),
-    })
+    });
+    runtime.activate_for_test();
+    runtime
 }
 
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
@@ -1898,5 +1903,251 @@ async fn startup_sweeps_only_stale_recorder_rows(
         .fetch_all(&pool)
         .await?;
     assert_eq!(left, vec!["fresh".to_string()]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn a_warming_pod_yields_to_legacy_until_the_last_incumbent_drains(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::*;
+    insert_test_instance(&pool, "legacy").await?;
+    let service = test_runtime("systemd".into());
+    heartbeat(&pool, &service, true, &[]).await?;
+    assert!(service.admits_work());
+    assert!(!service.maintains_caches());
+    let pod = RuntimeState::new(RuntimeConfig {
+        pod_name: Some("bot-1".into()),
+        instance_id: "candidate".into(),
+        ..service.config().clone()
+    });
+    {
+        let mut a = pod.admission();
+        a.gateway = true;
+        a.cache = true;
+        a.grpc = true;
+    }
+    heartbeat(&pool, &pod, true, &[]).await?;
+    assert!(!pod.admits_work());
+    let guild = GuildId::new(101);
+    let channel = ChannelId::new(10);
+    assert_eq!(
+        claim_voice_session(&pool, &pod, guild, channel).await?,
+        VoiceLeaseClaim::Closed
+    );
+    assert!(!claim_interaction(&pool, &pod, None, 1).await?);
+    assert_eq!(
+        claim_voice_session(&pool, &service, guild, channel).await?,
+        VoiceLeaseClaim::Claimed
+    );
+    sqlx::query("UPDATE bot_instances SET state='stopped' WHERE instance_id='legacy'")
+        .execute(&pool)
+        .await?;
+    heartbeat(&pool, &service, true, &[101]).await?;
+    assert!(service.maintains_caches());
+    heartbeat(&pool, &pod, true, &[]).await?;
+    assert!(!pod.admits_work());
+    service.start_drain(true);
+    assert_eq!(heartbeat(&pool, &service, true, &[101]).await?, [101]);
+    heartbeat(&pool, &pod, true, &[]).await?;
+    assert!(pod.maintains_caches());
+    assert!(matches!(
+        claim_voice_session(&pool, &pod, guild, channel).await?,
+        VoiceLeaseClaim::OwnedByOther(_)
+    ));
+    assert!(!claim_interaction(&pool, &pod, Some(guild), 2).await?);
+    assert!(claim_interaction(&pool, &service, Some(guild), 2).await?);
+    assert!(!claim_interaction(&pool, &service, None, 3).await?);
+    assert_eq!(
+        claim_voice_session(&pool, &service, GuildId::new(102), channel).await?,
+        VoiceLeaseClaim::Closed
+    );
+    heartbeat(&pool, &pod, false, &[]).await?;
+    assert!(!pod.admits_work());
+    assert!(!claim_interaction(&pool, &pod, None, 4).await?);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn duplicate_discord_delivery_has_one_attempt_even_if_the_winner_crashes(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::*;
+    let a = test_runtime("a".into());
+    let b = test_runtime("b".into());
+    heartbeat(&pool, &a, true, &[]).await?;
+    heartbeat(&pool, &b, true, &[]).await?;
+    for (id, guild) in [
+        (100, None),
+        (101, Some(GuildId::new(5))),
+        (102, Some(GuildId::new(5))),
+    ] {
+        let (first, second) = tokio::try_join!(
+            claim_interaction(&pool, &a, guild, id),
+            claim_interaction(&pool, &b, guild, id)
+        )?;
+        assert_ne!(first, second);
+        // No action follows the insert. A retry still must not execute it.
+        assert!(!claim_interaction(&pool, &b, guild, id).await?);
+    }
+    sqlx::query("UPDATE discord_interaction_claims SET claimed_at=now()-interval '25 hours' WHERE interaction_id=100").execute(&pool).await?;
+    assert_eq!(prune_interactions(&pool).await?, 1);
+    assert!(!claim_interaction(&pool, &a, None, 101).await?);
+    pool.close().await;
+    assert!(claim_interaction(&pool, &a, None, 103).await.is_err());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn only_confirmed_calls_renew_and_a_stale_recorder_cannot_resume_or_finalize(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::*;
+    let a = test_runtime("a".into());
+    let b = test_runtime("b".into());
+    let channel = ChannelId::new(50);
+    let guild = GuildId::new(41);
+    heartbeat(&pool, &a, true, &[]).await?;
+    heartbeat(&pool, &b, true, &[]).await?;
+    for g in [guild, GuildId::new(42)] {
+        assert_eq!(
+            claim_voice_session(&pool, &a, g, channel).await?,
+            VoiceLeaseClaim::Claimed
+        );
+    }
+    let temp = tempfile::tempdir()?;
+    let create = |user| {
+        recordings::create_recording_for_test(
+            &pool,
+            41,
+            50,
+            user,
+            chrono::Utc::now(),
+            recordings::RecordingOwner {
+                instance_id: "a",
+                recorder_id: "recorder-a",
+            },
+            temp.path(),
+        )
+    };
+    let fragment = create(11).await?;
+    assert_eq!(heartbeat(&pool, &a, true, &[42]).await?, [42]);
+    sqlx::query("UPDATE voice_session_leases SET heartbeat_at=now()-interval '121 seconds' WHERE guild_id=41").execute(&pool).await?;
+    assert_eq!(heartbeat(&pool, &a, true, &[41, 42]).await?, [42]);
+    assert!(active_lease_owner(&pool, guild).await?.is_none());
+    assert_eq!(
+        claim_voice_session(&pool, &b, guild, channel).await?,
+        VoiceLeaseClaim::Claimed
+    );
+    assert!(create(12).await.is_err());
+    let now = chrono::Utc::now().timestamp_millis();
+    assert!(
+        !logical_recordings::pause_session(
+            &pool,
+            logical_recordings::PauseRequest {
+                recording_session_id: fragment.recording_session_id,
+                at_ms: now,
+                reason: "disconnect",
+                from_channel_id: Some(50),
+                to_channel_id: None,
+                has_afk_channel: false,
+                starts_grace: true,
+                pending_cap_seconds: 600,
+                owner_instance_id: "a",
+            }
+        )
+        .await?
+    );
+    assert!(
+        logical_recordings::resume_pending_user(&pool, 41, 11, 50, now, "a")
+            .await
+            .is_err()
+    );
+    assert!(
+        recordings::finalize_recording(&pool, fragment.audio_file_id, "a", 500, 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(release_voice_session(&pool, &a, guild).await?, 0);
+    assert_eq!(
+        active_lease_owner(&pool, guild).await?.as_deref(),
+        Some("b")
+    );
+    let report = logical_recordings::recover_stale_sessions(
+        &pool,
+        chrono::Utc::now().timestamp_millis(),
+        120,
+        None,
+    )
+    .await?;
+    assert_eq!(report.stale_active_finalized, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn three_draining_instances_keep_only_their_own_calls(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::*;
+    let mut owners = Vec::new();
+    for id in 1..=4 {
+        let bot = test_runtime(format!("bot-{id}"));
+        let guild = GuildId::new(id);
+        heartbeat(&pool, &bot, true, &[]).await?;
+        assert!(bot.maintains_caches());
+        assert_eq!(
+            claim_voice_session(&pool, &bot, guild, ChannelId::new(10)).await?,
+            VoiceLeaseClaim::Claimed
+        );
+        if id < 4 {
+            bot.start_drain(true);
+        }
+        heartbeat(&pool, &bot, true, &[id as i64]).await?;
+        owners.push((bot, guild));
+    }
+    for (bot, guild) in owners.into_iter().rev() {
+        assert_eq!(
+            active_lease_owner(&pool, guild).await?.as_ref(),
+            Some(&bot.config().instance_id)
+        );
+        assert_eq!(bot.admits_work(), guild.get() == 4);
+        assert_eq!(release_voice_session(&pool, &bot, guild).await?, 1);
+        mark_instance_stopped(&pool, &bot).await?;
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn simultaneous_cold_starts_admit_one_pod_and_warm_the_other(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::{heartbeat, upsert_instance};
+    let pod = |name: &str| {
+        let state = RuntimeState::new(RuntimeConfig {
+            instance_id: name.to_owned(),
+            pod_name: Some(name.to_owned()),
+            ..test_runtime("template".into()).config().clone()
+        });
+        {
+            let mut a = state.admission();
+            a.cache = true;
+            a.gateway = true;
+            a.grpc = true;
+        }
+        state
+    };
+    let (a, b) = (pod("a"), pod("b"));
+    tokio::try_join!(upsert_instance(&pool, &a), upsert_instance(&pool, &b))?;
+    tokio::try_join!(
+        heartbeat(&pool, &a, true, &[]),
+        heartbeat(&pool, &b, true, &[])
+    )?;
+    assert_ne!(a.admits_work(), b.admits_work());
+    let (leader, waiting) = if a.admits_work() { (a, b) } else { (b, a) };
+    assert!(leader.maintains_caches());
+    assert!(!waiting.maintains_caches());
+    pool.close().await;
+    assert!(heartbeat(&pool, &waiting, true, &[]).await.is_err());
+    assert!(!waiting.admits_work());
     Ok(())
 }

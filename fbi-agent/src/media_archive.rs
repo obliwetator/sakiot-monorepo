@@ -11,7 +11,7 @@ use sakiot_storage::{
 use serenity::prelude::TypeMapKey;
 use sqlx::{Pool, Postgres};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MediaArchive {
     archive: Option<Arc<Archive>>,
     config: Option<ArchiveConfig>,

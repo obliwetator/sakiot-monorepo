@@ -103,7 +103,7 @@ pub async fn guild_member_addition(
         .user_changed(&ctx.cache, new_member.guild_id, new_member.user.id)
         .await;
 
-    if new_member.user.bot {
+    if !handler.runtime.maintains_caches() || new_member.user.bot {
         return;
     }
     crate::database::user_names::observe(
@@ -142,7 +142,7 @@ pub async fn guild_member_update(
         .user_changed(&ctx.cache, event.guild_id, event.user.id)
         .await;
 
-    if event.user.bot {
+    if !handler.runtime.maintains_caches() || event.user.bot {
         return;
     }
     crate::database::user_names::observe(
@@ -177,6 +177,9 @@ pub async fn guild_members_chunk(
     }
     handler.projections.chunk_received(&chunk);
 
+    if !handler.runtime.maintains_caches() {
+        return;
+    }
     for member in chunk.members.into_values() {
         if member.user.bot {
             continue;

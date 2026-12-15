@@ -1,5 +1,4 @@
-//! Liveness is independent of dependencies; readiness reflects workers and
-//! persisted queues that must be drained before this instance serves traffic.
+//! HTTP admission is local. Keep dependency and backlog alerts on /healthz.
 
 use std::{sync::OnceLock, time::Duration};
 
@@ -194,7 +193,7 @@ async fn probe(pool: &Pool<Postgres>, state: &HealthState) -> HealthResponse {
             }
         }
         result => {
-            tracing::warn!(?result, "readiness database probe failed");
+            tracing::warn!(?result, "operational database probe failed");
             metrics().ready.record(0, &[]);
             HealthResponse {
                 status: "unavailable",
@@ -212,7 +211,25 @@ pub async fn livez() -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({"status": "alive", "release_id": release_id()}))
 }
 
-async fn readiness_response(
+// The HTTP listener opens only after the pool connects and the worker tasks
+// start. A shared dependency outage must not remove every HTTP endpoint.
+#[get("/readyz")]
+pub async fn readyz(state: web::Data<HealthState>) -> HttpResponse {
+    let failed = failed_workers(&state);
+    let ready = failed.is_empty();
+    let mut response = if ready {
+        HttpResponse::Ok()
+    } else {
+        HttpResponse::ServiceUnavailable()
+    };
+    response.json(serde_json::json!({
+        "status": if ready { "ready" } else { "unavailable" },
+        "release_id": release_id(), "failed_workers": failed,
+    }))
+}
+
+#[get("/healthz")]
+pub async fn healthz(
     pool: web::Data<Pool<Postgres>>,
     state: web::Data<HealthState>,
 ) -> HttpResponse {
@@ -222,23 +239,6 @@ async fn readiness_response(
     } else {
         HttpResponse::ServiceUnavailable().json(health)
     }
-}
-
-#[get("/readyz")]
-pub async fn readyz(
-    pool: web::Data<Pool<Postgres>>,
-    state: web::Data<HealthState>,
-) -> HttpResponse {
-    readiness_response(pool, state).await
-}
-
-// Existing deployment checks keep using /healthz as a readiness alias.
-#[get("/healthz")]
-pub async fn healthz(
-    pool: web::Data<Pool<Postgres>>,
-    state: web::Data<HealthState>,
-) -> HttpResponse {
-    readiness_response(pool, state).await
 }
 
 pub fn spawn_monitor(pool: Pool<Postgres>, state: HealthState) -> tokio::task::JoinHandle<()> {
@@ -251,9 +251,9 @@ pub fn spawn_monitor(pool: Pool<Postgres>, state: HealthState) -> tokio::task::J
             let ready = health.status == "ok";
             if !ready && was_ready {
                 tracing::error!(failed_workers = ?health.failed_workers, queues = ?health.queues,
-                    "readiness became unhealthy; alert on web_server_ready=0");
+                    "operational health degraded, alert on web_server_ready=0");
             } else if ready && !was_ready {
-                tracing::info!("readiness recovered");
+                tracing::info!("operational health recovered");
             }
             was_ready = ready;
         }
@@ -266,7 +266,7 @@ mod tests {
     use actix_web::{App, http::StatusCode, test as actix_test};
 
     #[actix_web::test]
-    async fn backlog_and_failed_worker_change_readiness() {
+    async fn queue_limits_and_worker_failures_are_observable() {
         let mut queues = QueueHealth::default();
         assert!(!queues.unhealthy(false));
         queues.oldest_media_queued_seconds = MAX_QUEUE_AGE_SECONDS + 1;
@@ -292,7 +292,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../sakiot-db/migrations")]
-    async fn stale_media_jobs_are_visible_to_readiness(
+    async fn stale_media_jobs_are_visible_to_health(
         pool: Pool<Postgres>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query("INSERT INTO media_jobs (id,kind,user_id,idempotency_key,resource_key,request,created_at) VALUES ('stale','session_mix',1,'stale','stale','{}',now()-interval '61 minutes')")
@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../sakiot-db/migrations")]
-    async fn readiness_reacts_to_backlog_and_worker_exit(
+    async fn http_stays_ready_through_backlog_and_database_outage(
         pool: Pool<Postgres>,
     ) -> Result<(), sqlx::Error> {
         let worker = tokio::spawn(std::future::pending::<()>());
@@ -339,9 +339,31 @@ mod tests {
         .await
         .status();
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        sqlx::query("DELETE FROM media_jobs WHERE id='stale'")
-            .execute(&pool)
-            .await?;
+        for route in ["/readyz", "/livez"] {
+            let response = actix_test::call_service(
+                &app,
+                actix_test::TestRequest::get().uri(route).to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        pool.close().await;
+        for (route, expected) in [
+            ("/healthz", StatusCode::SERVICE_UNAVAILABLE),
+            ("/readyz", StatusCode::OK),
+            ("/livez", StatusCode::OK),
+        ] {
+            let response = actix_test::call_service(
+                &app,
+                actix_test::TestRequest::get().uri(route).to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), expected);
+            if route == "/healthz" {
+                let body: serde_json::Value = actix_test::read_body_json(response).await;
+                assert_eq!(body["database"], "unavailable");
+            }
+        }
 
         worker.abort();
         let _ = worker.await;

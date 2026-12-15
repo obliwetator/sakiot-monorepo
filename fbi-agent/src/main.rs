@@ -1,3 +1,4 @@
+mod admission;
 mod app;
 mod app_state;
 pub mod metrics;

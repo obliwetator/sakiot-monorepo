@@ -137,7 +137,7 @@ async fn wait_for_drain(
         }
 
         let active = active_voice_connection_count(data).await;
-        if active == 0 {
+        if active == 0 && runtime.joins.is_empty() {
             info!("drain complete; requesting runtime shutdown");
             return Ok(DrainWait::Complete);
         }

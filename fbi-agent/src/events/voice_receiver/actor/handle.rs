@@ -51,14 +51,16 @@ impl RecorderHandle {
     ) -> Self {
         let guild_metrics = metrics.guild_metrics(guild_id.get());
         let channel_metrics = metrics.channel_metrics(guild_id.get(), channel_id.get());
-        let recording_owner_instance_id = {
-            let data = env.data.read().await;
-            data.get::<crate::runtime::RuntimeStateKey>()
-                .map(|runtime| runtime.config().instance_id.clone())
-                .unwrap_or_else(|| {
-                    format!("{}-{}", crate::config::SERVICE_NAME, std::process::id())
-                })
-        };
+        let runtime = env
+            .data
+            .read()
+            .await
+            .get::<crate::runtime::RuntimeStateKey>()
+            .cloned();
+        let recording_owner_instance_id = runtime
+            .as_ref()
+            .map(|runtime| runtime.config().instance_id.clone())
+            .unwrap_or_else(|| format!("{}-{}", crate::config::SERVICE_NAME, std::process::id()));
         let stats = Arc::new(RecorderStats::default());
         let current_channel_id = Arc::new(AtomicU64::new(channel_id.get()));
         let actor_id = Arc::new(());
@@ -74,6 +76,7 @@ impl RecorderHandle {
             metrics: metrics.clone(),
             guild_metrics: guild_metrics.clone(),
             channel_metrics: channel_metrics.clone(),
+            runtime,
             recording_owner_instance_id,
             recorder_id: uuid::Uuid::new_v4().to_string(),
             unfinalized: Vec::new(),

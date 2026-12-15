@@ -1,3 +1,4 @@
+import { reportAssetFailure } from "../../app/assetRecovery";
 import type { SegmentEffects } from "./model";
 import { sharedDspStreamingEffectConfig } from "./sharedDspConfig";
 
@@ -67,6 +68,7 @@ export function warmSharedDspAudioWorklet(
 			// would otherwise disable streaming effects for the whole session.
 			if (resources === null) {
 				state.failedAttempts += 1;
+				if (loaders === defaultLoaders) reportAssetFailure();
 				state.loading = null;
 			} else {
 				state.failedAttempts = 0;

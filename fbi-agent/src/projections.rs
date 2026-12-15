@@ -131,6 +131,9 @@ impl Projections {
         shard: ShardMessenger,
     ) {
         self.shards.insert(guild_id, shard);
+        if !self.runtime.maintains_caches() {
+            return;
+        }
         self.refresh_or_request(cache, guild_id).await;
     }
 
@@ -191,7 +194,7 @@ impl Projections {
             *owned = None;
         }
 
-        if self.runtime.is_draining() {
+        if !self.runtime.maintains_caches() {
             return Ok(Refresh::Done);
         }
         if !snapshot.roster_complete {

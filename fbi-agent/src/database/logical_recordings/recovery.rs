@@ -76,6 +76,9 @@ pub async fn recover_stale_sessions(
                      WHERE bi.instance_id = rs.owner_instance_id
                        AND bi.heartbeat_at > now() - ($1::double precision * interval '1 second')
                        AND bi.state <> 'stopped'
+                       AND (bi.accepting_work IS NULL OR EXISTS (
+                           SELECT FROM live_voice_owners v
+                           WHERE v.guild_id=rs.guild_id AND v.owner_instance_id=bi.instance_id))
                 )
             )",
         stale_after_seconds as f64,

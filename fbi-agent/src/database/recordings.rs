@@ -130,6 +130,10 @@ pub async fn mark_recording_setup_failed(
                 finalize_reason_id = $3
           WHERE id = $1
             AND recording_owner_instance_id = $2
+            AND (EXISTS (SELECT FROM live_voice_owners v
+                         WHERE v.guild_id=audio_files.guild_id AND v.owner_instance_id=$2 FOR SHARE)
+              OR EXISTS (SELECT FROM bot_instances b WHERE b.instance_id=$2
+                         AND b.accepting_work IS NULL AND b.state <> 'stopped'))
             AND end_ts IS NULL
          RETURNING recording_session_id, segment_index, channel_id, end_ts",
         audio_file_id,
@@ -178,6 +182,10 @@ pub async fn finalize_recording(
                 finalize_reason_id = $4
           WHERE id = $2
             AND recording_owner_instance_id = $3
+            AND (EXISTS (SELECT FROM live_voice_owners v
+                         WHERE v.guild_id=audio_files.guild_id AND v.owner_instance_id=$3 FOR SHARE)
+              OR EXISTS (SELECT FROM bot_instances b WHERE b.instance_id=$3
+                         AND b.accepting_work IS NULL AND b.state <> 'stopped'))
             AND end_ts IS NULL
          RETURNING recording_session_id, segment_index, channel_id, end_ts",
         duration_ms,

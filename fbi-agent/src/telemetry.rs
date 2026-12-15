@@ -19,7 +19,7 @@ const SUPPRESSED_SONGBIRD_UDP_RX_LOGS: [&str; 2] = [
     "songbird::driver::tasks::udp_rx::ssrc_state=off",
 ];
 
-pub fn init_telemetry() -> Result<(), Box<dyn Error + Send + Sync>> {
+pub fn init_telemetry(instance_id: String) -> Result<(), Box<dyn Error + Send + Sync>> {
     let otlp_exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
         .build()?;
@@ -28,8 +28,6 @@ pub fn init_telemetry() -> Result<(), Box<dyn Error + Send + Sync>> {
         .with_tonic()
         .build()?;
 
-    let instance_id = std::env::var("BOT_INSTANCE_ID")
-        .unwrap_or_else(|_| format!("{}-{}", crate::config::SERVICE_NAME, std::process::id()));
     // OTEL_RESOURCE_ATTRIBUTES adds attributes per environment, such as
     // deployment.environment=staging; the attributes set here take precedence.
     let resource = Resource::builder_empty()

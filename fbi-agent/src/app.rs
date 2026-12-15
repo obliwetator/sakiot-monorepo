@@ -18,6 +18,7 @@ const PENDING_EXPIRY_INTERVAL: std::time::Duration = std::time::Duration::from_s
 
 fn start_pending_expiry(
     pool: Pool<Postgres>,
+    runtime: Arc<crate::runtime::RuntimeState>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -25,6 +26,7 @@ fn start_pending_expiry(
         loop {
             tokio::select! {
                 _ = interval.tick() => {
+                    if !runtime.maintains_caches() {continue;}
                     if let Err(err) =
                         crate::database::logical_recordings::expire_pending_sessions(
                             &pool,
@@ -48,28 +50,28 @@ fn start_pending_expiry(
 pub(crate) async fn run() -> AppResult<()> {
     dotenvy::dotenv().ok();
     install_crypto_provider()?;
-    crate::telemetry::init_telemetry()?;
+    let runtime = crate::runtime::RuntimeState::new(crate::runtime::RuntimeConfig::from_env()?);
+    crate::telemetry::init_telemetry(runtime.config().instance_id.clone())?;
     crate::metrics::observe_runtime("main".to_string());
+    if runtime.config().pod_name.is_some()
+        && !crate::events::voice_receiver::recording_file_path().is_dir()
+    {
+        return Err("pod recording volume is missing".into());
+    }
     ensure_recording_dir().await?;
     let media_archive = crate::media_archive::MediaArchive::from_env().await?;
-
     let pool = connect_database().await?;
-    crate::reaper::reap_zombie_recordings(&pool).await?;
-
-    let runtime = crate::runtime::RuntimeState::new(crate::runtime::RuntimeConfig::from_env());
-    let recovery = crate::database::logical_recordings::recover_stale_sessions(
-        &pool,
-        chrono::Utc::now().timestamp_millis(),
-        crate::heartbeat::STALE_AFTER_SECONDS,
-        Some(&runtime.config().instance_id),
-    )
-    .await?;
-    info!(
-        stale_pending_released = recovery.stale_pending_released,
-        stale_active_finalized = recovery.stale_active_finalized,
-        overdue_finalized = recovery.overdue_finalized,
-        "logical recording startup recovery complete"
-    );
+    // A legacy service can reuse its id. Reclaim its abandoned sessions once,
+    // before the first heartbeat makes them look live again.
+    if runtime.config().pod_name.is_none() {
+        crate::database::logical_recordings::recover_stale_sessions(
+            &pool,
+            chrono::Utc::now().timestamp_millis(),
+            crate::heartbeat::STALE_AFTER_SECONDS,
+            Some(&runtime.config().instance_id),
+        )
+        .await?;
+    }
     deployment::upsert_instance(&pool, &runtime).await?;
     info!(
         instance_id = %runtime.config().instance_id,
@@ -145,11 +147,11 @@ async fn run_registered_instance(
 
     let discord = tokio::spawn(async move { client.start().await });
     let grpc = crate::grpc::spawn_server(custom.clone(), shutdown_rx.clone());
-    let heartbeat =
-        deployment::start_heartbeat(pool.to_owned(), runtime.clone(), shutdown_rx.clone());
+    let heartbeat = crate::heartbeat::start(custom.clone(), shutdown_rx.clone());
     let reconciliation =
         crate::events::voice::spawn_reconciliation(custom.clone(), shutdown_rx.clone());
-    let pending_expiry = start_pending_expiry(pool.to_owned(), shutdown_rx.clone());
+    let pending_expiry =
+        start_pending_expiry(pool.to_owned(), runtime.clone(), shutdown_rx.clone());
     // Exits on shutdown; a failed chunk request is retried by the periodic
     // refresh, so it needs no supervision.
     let _chunk_worker = crate::projections::spawn_chunk_worker(
@@ -184,6 +186,20 @@ async fn run_registered_instance(
         runtime.force_shutdown();
     }
 
+    let flush_budget = if runtime.config().pod_name.is_some() {
+        1200
+    } else {
+        15
+    };
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(flush_budget),
+        crate::events::voice_receiver::shutdown_recorders(&shutdown_data),
+    )
+    .await
+    .is_err()
+    {
+        warn!("recorder shutdown timed out, leaving recovery to the next instance");
+    }
     let _ = shutdown_tx.send(true);
     crate::shutdown::clear_voice_presence_metrics(&shutdown_data).await;
 

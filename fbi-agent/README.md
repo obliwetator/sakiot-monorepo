@@ -43,19 +43,49 @@ The deploy engine writes `service.env` with `BOT_ROLE`, `BOT_INSTANCE_ID`,
 `DRAIN_TIMEOUT_SECONDS=0`, which makes a draining instance wait as long as its
 voice connections last.
 
-A deploy starts the new release, then drains the old one over the `Admin`
-service; the old instance exits once it has no voice connections. The units
-use `Restart=on-failure`, so a cleanly drained release stays stopped, and
-`TimeoutStopSec=infinity`, so systemd never kills an instance that is still
-recording. Only the newest active release is enabled on boot.
+The systemd deploy engine requests a drain of the incumbent and starts the
+replacement. It checks `Admin.GetDrainStatus` up to 30 times at one-second
+intervals. The replacement reports unavailable until admitted. On failure the
+engine stops the failed replacement and cancels the old drain. The previous
+unit resumes admission on its next successful heartbeat. The units use
+`Restart=on-failure` and `TimeoutStopSec=infinity`. Only the newest active
+release is enabled on boot.
 
-During a handover:
+## Bot admission
 
-- Only the active release writes the guild cache (guilds, roles, channels,
-  overwrites, member roles, `guilds_present`). A draining release keeps
-  recording but skips those writes and the periodic resync. A drain is
-  cancelled only when a deploy rolls back; the instance then resumes writing
-  and resyncs at once.
+`BOT_RUNTIME` defaults to `systemd`. The Kubernetes handover is opt-in.
+
+- In `k3s` mode supply the downward API values `POD_UID`, `POD_NAME` and
+  `POD_IP`, the release identifier `RELEASE_ID`, the bot image source revision
+  `IMAGE_REVISION`, the shared root `SAKIOT_DATA_DIR` with
+  `voice_recordings/` mounted and writable, and `FBI_AGENT_REGISTRY_SECRET`. Set `GRPC_ADDR` to
+  the pod IP or the matching wildcard with a fixed port. The bot advertises
+  the pod IP. Every process gets a new ID combining pod UID and a random UUID.
+- Readiness requires a connected Discord Gateway, initialized guild cache,
+  bound gRPC server, writable recording storage and a committed heartbeat.
+  An eligible incumbent adds 120 continuous healthy seconds for a new pod.
+  A failed check resets that interval. A successful lookup showing no
+  incumbent allows immediate activation. The initial pod heartbeat loop
+  has a 600-second startup deadline. Systemd skips the 120-second wait.
+- Probe the empty service name on `grpc.health.v1.Health`. The probe is open
+  for Kubernetes. Admin and Jammer still require the internal secret in
+  deployed builds. Draining and warming instances report `NOT_SERVING`.
+- On SIGTERM, new claims close first. The bot waits for in-flight joins and
+  owned calls, then flushes recordings. A pod cannot cancel its drain.
+  `DRAIN_TIMEOUT_SECONDS` defaults to 84600 in pods and accepts 1 through
+  84600. Give pods 86400 seconds of termination grace. Systemd accepts
+  zero for an unlimited drain.
+- Every ten seconds the bot renews confirmed calls and joins in progress
+  for up to 45 seconds. Leases expire after 120 seconds. The local recorder
+  stops writing after 110 seconds without confirmation. Reconciliation runs
+  on activation and every minute. Recovery can leave a gap in the audio.
+- Web jams and guild interactions follow live lease ownership, including
+  drains. A unique Discord interaction ID claim precedes each response.
+  A crash after claiming can lose the action. A new user interaction can
+  retry it. The leader prunes claims older than one day.
+- The oldest eligible instance registers global commands, updates shared
+  guild caches and performs shared cleanup. Election runs on each heartbeat.
+  Legacy active rows with a null admission flag remain eligible.
 - The member and voice presence projections follow ownership instead: an
   instance keeps writing the guilds it claimed in `guild_projection_state`,
   even while draining, until the new release claims them from a complete

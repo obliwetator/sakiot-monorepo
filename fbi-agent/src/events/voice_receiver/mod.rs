@@ -274,8 +274,8 @@ async fn coordinator_from_ctx(ctx: &Context, guild_id: GuildId) -> Option<actor:
 pub(crate) enum DepartureNotify {
     /// External caller: signal the owning actor, wait for it to finish, evict it.
     Registry,
-    /// Called from inside the actor itself: the caller signals its own run loop
-    /// and exits. It must not wait for its own termination, because the signal
+    /// Signal only, used on lease loss or when the actor signals its own run loop
+    /// and exits. The actor cannot wait for its own termination because the signal
     /// it would await is only sent after the loop it is running in returns.
     Caller,
 }
@@ -343,6 +343,25 @@ pub(crate) async fn notify_voice_session_ended(
         if signal_departure(&actor, at_ms, notify).await {
             registry.remove_if(guild_id, &actor_id).await;
         }
+    }
+}
+
+/// Signal every actor before awaiting any one of them. Keep the heartbeat
+/// alive until the file and database flushes have finished.
+pub(crate) async fn shutdown_recorders(data: &Arc<RwLock<TypeMap>>) {
+    let registry = data
+        .read()
+        .await
+        .get::<RecordingCoordinatorRegistryKey>()
+        .cloned();
+    let Some(registry) = registry else { return };
+    let actors: Vec<_> = registry.actors.lock().await.values().cloned().collect();
+    let now = chrono::Utc::now().timestamp_millis();
+    for actor in &actors {
+        actor.request_shutdown(now);
+    }
+    for actor in actors {
+        actor.wait_terminated().await;
     }
 }
 
