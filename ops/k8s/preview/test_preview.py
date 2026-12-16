@@ -68,6 +68,16 @@ class Contracts(unittest.TestCase):
         self.assertFalse(plan.select("one", SHA, HASHES, LEDGER, prior)["builds"])
         self.assertEqual(len(plan.select("two", SHA, HASHES, LEDGER, prior)["builds"]), 3)
 
+    def test_manual_frontend_refresh_reuses_unchanged_services(self):
+        prior = dict(RELEASE, slot="one", inputs=HASHES)
+        result = plan.select("one", OWNER, HASHES, LEDGER, prior, rebuild_frontend=True)
+        self.assertEqual(result["builds"], ["frontend"])
+        self.assertEqual(result["revisions"], dict(frontend=OWNER, migrate=SHA, web=SHA))
+        self.assertEqual(result["images"], {k: RELEASE["images"][k] for k in ("web", "migrate")})
+        self.assertEqual(result["inputs"], HASHES)
+        changed = plan.select("one", OWNER, dict(HASHES, web=OWNER), LEDGER, prior, rebuild_frontend=True)
+        self.assertEqual(changed["builds"], ["frontend", "web"])
+
     def test_quota_and_connection_admission(self):
         with (tempfile.TemporaryDirectory() as tmp, patch.object(preview, "CONFIG", Path(tmp)),
               patch.object(preview.shutil, "disk_usage") as disk, patch.object(preview, "sql") as sql):

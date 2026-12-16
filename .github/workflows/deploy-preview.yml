@@ -41,6 +41,10 @@ on:
         description: Preview slot (DNS-safe name, e.g. clip-editor)
         required: true
         default: clip-editor
+      rebuild_frontend:
+        description: Rebuild the k3s frontend even when its inputs are unchanged
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -137,6 +141,7 @@ jobs:
     uses: ./.github/workflows/preview-k3s.yml
     with:
       slot: ${{ needs.compute.outputs.slot }}
+      rebuild_frontend: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_frontend }}
 
   # Bind the preview environment here. The reusable image workflow receives no SSH secrets.
   k3s-operate:

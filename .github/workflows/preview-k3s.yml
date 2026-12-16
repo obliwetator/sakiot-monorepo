@@ -4,6 +4,7 @@ on:
   workflow_call:
     inputs:
       slot: {type: string, required: true}
+      rebuild_frontend: {type: boolean, default: false}
 
 permissions: {}
 
@@ -32,6 +33,7 @@ jobs:
       - id: plan
         env:
           SLOT: ${{ inputs.slot }}
+          REBUILD_FRONTEND: ${{ inputs.rebuild_frontend }}
         run: |
           set -euo pipefail
           python3 -B ops/k8s/preview/plan.py > plan.json

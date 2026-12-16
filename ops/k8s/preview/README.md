@@ -90,7 +90,10 @@ admission calculations. Each database role has its own 24-connection limit.
    To copy only the login secret locally on the operator's terminal use
    `sudo jq -r .web.DEV_LOGIN_SECRET /var/lib/sakiot-k3s-previews/preview-trial-one`.
    Never upload the state file or paste the secret into an issue or CI log.
-3. Dispatch an update with the same branch and slot. Check that a frontend
+3. Dispatch an update with the same branch and slot. For a new commit with
+   unchanged frontend inputs, select `rebuild_frontend` to build a distinct
+   bundle for the rollback test. Other components still follow their input
+   hashes. Check that a frontend
    change keeps the web pod UID and that a tab opened on the prior bundle
    can load old chunks. Exercise the `rollback` and `remove` operations from
    that branch. Remove manually named slots before deleting the branch.
