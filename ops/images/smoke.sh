@@ -3,7 +3,6 @@
 # No host database, application configuration, mounted files or Discord login.
 set -euo pipefail
 catalog="${1:?usage: smoke.sh catalog.json [staging|production]}"
-postgres=postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
 tmp="$(mktemp -d)"
 network="sakiot-images-${tmp##*.}"
 containers=()
@@ -16,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 docker network create "$network" >/dev/null
-docker pull -q "$postgres"
+postgres=$(bash "$(dirname "$0")/../../scripts/ci-postgres.sh")
 db=$(docker run -d --network "$network" --network-alias db \
     -e POSTGRES_PASSWORD=smoke "$postgres")
 containers+=("$db")

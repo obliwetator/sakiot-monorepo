@@ -144,20 +144,6 @@ jobs:
     needs: scope
     if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:19-alpine
-        env:
-          POSTGRES_DB: sakiot_rouvas
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: password
-        ports:
-          - 54320:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d sakiot_rouvas"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 20
     env:
       SQLX_OFFLINE: "true"
       DATABASE_URL: postgres://postgres:password@localhost:54320/sakiot_rouvas
@@ -166,6 +152,22 @@ jobs:
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Service containers pull before steps run, so they cannot fall back to a mirror.
+      - name: Start PostgreSQL for tests
+        id: postgres
+        run: |
+          set -euo pipefail
+          image=$(bash scripts/ci-postgres.sh)
+          db=$(docker run -d --rm -p 127.0.0.1:54320:5432 -e POSTGRES_DB=sakiot_rouvas \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=password "$image")
+          echo "id=$db" >> "$GITHUB_OUTPUT"
+          for _ in {1..30}; do
+            if docker exec "$db" pg_isready -q -h 127.0.0.1 -U postgres -d sakiot_rouvas; then exit 0; fi
+            sleep 2
+          done
+          docker logs "$db" >&2
+          exit 1
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
@@ -225,6 +227,12 @@ jobs:
 
       - name: Doc tests
         run: cargo test --doc --workspace
+
+      - name: Stop test database
+        if: always() && steps.postgres.outputs.id != ''
+        env:
+          DB_CONTAINER: ${{ steps.postgres.outputs.id }}
+        run: docker rm -fv "$DB_CONTAINER"
 
   # Our patch to the vendored songbird (vendor/README.md). vendor/ is outside
   # the workspace, so rust-test never reaches its tests.
