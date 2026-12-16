@@ -72,7 +72,9 @@ jobs:
             -f "ops/images/$file.Dockerfile" "${args[@]}" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --tag "preview-$COMPONENT:built" --output "type=docker,dest=$COMPONENT.tar" .
+            --tag "preview-$COMPONENT:built" --load .
+          # The hosted runner's Docker driver cannot export directly to a tar file.
+          docker image save --output "$COMPONENT.tar" "preview-$COMPONENT:built"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: k3s-build-${{ matrix.component }}
@@ -106,7 +108,7 @@ jobs:
               tag="${repo}:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
               docker load -i "$component.tar"
               docker tag "preview-$component:built" "$tag"
-              docker push --platform linux/amd64 "$tag" | tee push.log
+              docker push "$tag" | tee push.log
               digest=$(awk '/: digest: sha256:/ {print $3}' push.log)
             else
               digest=$(jq -er --arg k "$component" '.images[$k]' plan.json)
