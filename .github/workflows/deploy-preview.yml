@@ -63,6 +63,7 @@ jobs:
     outputs:
       slot: ${{ steps.derive.outputs.slot }}
       owner: ${{ steps.derive.outputs.owner }}
+      k3s_operation: ${{ steps.runtime.outputs.operation }}
     steps:
       - name: Derive preview slot
         id: derive
@@ -116,12 +117,19 @@ jobs:
           echo "slot=${slot}" >>"${GITHUB_OUTPUT}"
           echo "owner=$(printf '%s' "${branch}" | sha256sum | cut -d ' ' -f1)" >>"${GITHUB_OUTPUT}"
 
+      - name: Select explicit or default k3s operation
+        id: runtime
+        if: >-
+          steps.derive.outputs.slot != '' &&
+          (vars.PREVIEW_RUNTIME == 'k3s' || (github.event_name == 'workflow_dispatch' && inputs.operation != 'default')) &&
+          (github.event_name != 'delete' || github.event.ref_type == 'branch')
+        env:
+          OP: ${{ github.event_name == 'delete' && 'remove' || (inputs.operation == 'rollback' || inputs.operation == 'remove') && inputs.operation || 'deploy' }}
+        run: echo "operation=$OP" >> "$GITHUB_OUTPUT"
+
   k3s:
     needs: [test, compute]
-    if: >-
-      !cancelled() && (vars.PREVIEW_RUNTIME == 'k3s' || (github.event_name == 'workflow_dispatch' && inputs.operation != 'default')) && needs.compute.result == 'success' &&
-      needs.compute.outputs.slot != '' &&
-      (needs.test.result == 'success' || inputs.operation == 'remove' || inputs.operation == 'rollback' || (github.event_name == 'delete' && github.event.ref_type == 'branch'))
+    if: needs.compute.outputs.k3s_operation == 'deploy'
     permissions:
       contents: read
       packages: write
@@ -129,8 +137,75 @@ jobs:
     uses: ./.github/workflows/preview-k3s.yml
     with:
       slot: ${{ needs.compute.outputs.slot }}
-      owner: ${{ needs.compute.outputs.owner }}
-      operation: ${{ github.event_name == 'delete' && 'remove' || (inputs.operation == 'rollback' || inputs.operation == 'remove') && inputs.operation || 'deploy' }}
+
+  # Bind the preview environment here. The reusable image workflow receives no SSH secrets.
+  k3s-operate:
+    needs: [compute, k3s]
+    if: >-
+      !cancelled() && needs.compute.result == 'success' &&
+      ((needs.compute.outputs.k3s_operation == 'deploy' && needs.k3s.result == 'success') ||
+      needs.compute.outputs.k3s_operation == 'remove' || needs.compute.outputs.k3s_operation == 'rollback')
+    runs-on: ubuntu-24.04
+    environment: preview
+    concurrency:
+      group: preview-${{ needs.compute.outputs.slot }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.compute.outputs.k3s_operation == 'deploy'
+        with:
+          name: preview-release
+      - name: Check branch head before deployment
+        if: needs.compute.outputs.k3s_operation == 'deploy' || github.event_name == 'delete'
+        env:
+          DELETED: ${{ github.event.ref }}
+        run: |
+          set -euo pipefail
+          ref=$GITHUB_REF_NAME
+          if [[ "$GITHUB_EVENT_NAME" == delete ]]; then ref=$DELETED; fi
+          git check-ref-format "refs/heads/$ref"
+          head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/heads/$ref" | cut -f1)
+          if [[ "$GITHUB_EVENT_NAME" == delete ]]; then
+            [[ -z "$head" ]] || { echo "Branch recreated, refusing teardown"; exit 1; }
+          else
+            [[ "$head" == "$GITHUB_SHA" ]] || { echo "Stale preview commit"; exit 1; }
+          fi
+      - name: Apply through the preview-only key
+        env:
+          SLOT: ${{ needs.compute.outputs.slot }}
+          OWNER: ${{ needs.compute.outputs.owner }}
+          OP: ${{ needs.compute.outputs.k3s_operation }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Missing preview DEPLOY_HOST}" "${DEPLOY_USER:?Missing preview DEPLOY_USER}"
+          : "${DEPLOY_SSH_KEY:?Missing preview DEPLOY_SSH_KEY}" "${DEPLOY_KNOWN_HOSTS:?Missing preview DEPLOY_KNOWN_HOSTS}"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" >"$key"
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >"$HOME/.ssh/known_hosts"
+          if [[ "$OP" == deploy ]]; then
+            jq '{sha,images,revisions,migrations}' release.json > request.json
+            frontend=$(jq -er '.revisions.frontend' release.json)
+          else
+            : > request.json
+          fi
+          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "preview-k3s-$OP $SLOT $OWNER" < request.json
+          if [[ "$OP" == deploy ]]; then
+            for _ in {1..18}; do
+              if curl -fsS --max-time 8 "https://$SLOT.preview.patrykstyla.com/version.json" \
+                | jq -e --arg sha "$frontend" '.commitSha==$sha'; then exit 0; fi
+              sleep 5
+            done
+            echo "Preview HTTPS revision check failed" >&2
+            exit 1
+          fi
 
   # The web server, built in the Debian release the VPS runs or older, so its
   # glibc is no newer than the VPS's. Built exactly as the deploy engine

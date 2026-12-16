@@ -110,12 +110,14 @@ curl -fsS https://trial-one.preview.patrykstyla.com/version.json
 
 ## Updates and recovery
 
-The [reusable workflow](../../../.github/workflows/preview-k3s.yml) uses the
+The [reusable image workflow](../../../.github/workflows/preview-k3s.yml) uses the
 last successful branch manifest for the same slot and the Phase 1 input map.
 A missing artifact triggers a full preview rebuild. Build jobs have no SSH
 or package-write credentials. A separate job publishes images, checks each
 digest's revision and uploads `preview-release/release.json`. Retain tags
-for current, rolling and rollback releases. The SSH step sends only fixed
+for current, rolling and rollback releases. The caller's `k3s-operate` job
+uses the preview environment and checks all four SSH settings before
+connecting. The SSH step sends only fixed
 component digests, revisions and migration checksums. Never load a branch's
 Kubernetes YAML on the host.
 

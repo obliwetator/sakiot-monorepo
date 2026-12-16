@@ -4,14 +4,11 @@ on:
   workflow_call:
     inputs:
       slot: {type: string, required: true}
-      owner: {type: string, required: true}
-      operation: {type: string, required: true}
 
 permissions: {}
 
 jobs:
   plan:
-    if: inputs.operation == 'deploy'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -108,7 +105,12 @@ jobs:
               tag="${repo}:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
               docker load -i "$component.tar"
               docker tag "preview-$component:built" "$tag"
-              docker push "$tag" | tee push.log
+              # GHCR can transiently report an unknown blob during layer upload.
+              for attempt in 1 2 3; do
+                if docker push "$tag" 2>&1 | tee push.log; then break; fi
+                if [[ "$attempt" == 3 ]] || ! grep -qi 'unknown blob' push.log; then exit 1; fi
+                sleep "$((attempt * 5))"
+              done
               digest=$(awk '/: digest: sha256:/ {print $3}' push.log)
             else
               digest=$(jq -er --arg k "$component" '.images[$k]' plan.json)
@@ -125,68 +127,3 @@ jobs:
           name: preview-release
           path: release.json
           if-no-files-found: error
-
-  operate:
-    needs: publish
-    if: >-
-      !cancelled() && (needs.publish.result == 'success' ||
-      inputs.operation == 'remove' || inputs.operation == 'rollback')
-    runs-on: ubuntu-24.04
-    environment: preview
-    concurrency:
-      group: preview-${{ inputs.slot }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.operation == 'deploy'
-        with:
-          name: preview-release
-      - name: Check branch head before deployment
-        if: inputs.operation == 'deploy' || github.event_name == 'delete'
-        env:
-          DELETED: ${{ github.event.ref }}
-        run: |
-          set -euo pipefail
-          ref=$GITHUB_REF_NAME
-          if [[ "$GITHUB_EVENT_NAME" == delete ]]; then ref=$DELETED; fi
-          git check-ref-format "refs/heads/$ref"
-          head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/heads/$ref" | cut -f1)
-          if [[ "$GITHUB_EVENT_NAME" == delete ]]; then
-            [[ -z "$head" ]] || { echo "Branch recreated, refusing teardown"; exit 1; }
-          else
-            [[ "$head" == "$GITHUB_SHA" ]] || { echo "Stale preview commit"; exit 1; }
-          fi
-      - name: Apply through the preview-only key
-        env:
-          SLOT: ${{ inputs.slot }}
-          OWNER: ${{ inputs.owner }}
-          OP: ${{ inputs.operation }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          umask 077
-          key=$(mktemp)
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$DEPLOY_SSH_KEY" >"$key"
-          install -d -m 0700 "$HOME/.ssh"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >"$HOME/.ssh/known_hosts"
-          if [[ "$OP" == deploy ]]; then
-            jq '{sha,images,revisions,migrations}' release.json > request.json
-            frontend=$(jq -er '.revisions.frontend' release.json)
-          else
-            : > request.json
-          fi
-          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            "$DEPLOY_USER@$DEPLOY_HOST" "preview-k3s-$OP $SLOT $OWNER" < request.json
-          if [[ "$OP" == deploy ]]; then
-            for _ in {1..18}; do
-              if curl -fsS --max-time 8 "https://$SLOT.preview.patrykstyla.com/version.json" \
-                | jq -e --arg sha "$frontend" '.commitSha==$sha'; then exit 0; fi
-              sleep 5
-            done
-            echo "Preview HTTPS revision check failed" >&2
-            exit 1
-          fi
