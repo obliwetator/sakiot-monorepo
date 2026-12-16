@@ -85,7 +85,9 @@ release is enabled on boot.
   retry it. The leader prunes claims older than one day.
 - The oldest eligible instance registers global commands, updates shared
   guild caches and performs shared cleanup. Election runs on each heartbeat.
-  Legacy active rows with a null admission flag remain eligible.
+  Legacy active rows with a null admission flag remain eligible except for
+  the web load-test simulator (`loadtest-agent-<port>`). Its heartbeat keeps
+  fixtures live without delaying bot startup or competing for leadership.
 - The member and voice presence projections follow ownership instead: an
   instance keeps writing the guilds it claimed in `guild_projection_state`,
   even while draining, until the new release claims them from a complete

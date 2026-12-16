@@ -1906,6 +1906,62 @@ async fn startup_sweeps_only_stale_recorder_rows(
     Ok(())
 }
 
+fn connected_pod(name: &str) -> Arc<RuntimeState> {
+    let state = RuntimeState::new(RuntimeConfig {
+        pod_name: Some(name.into()),
+        ..test_runtime(name.into()).config().clone()
+    });
+    {
+        let mut a = state.admission();
+        a.cache = true;
+        a.gateway = true;
+        a.grpc = true;
+    }
+    state
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn a_live_loadtest_agent_cannot_delay_cold_start_or_become_leader(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::*;
+    // The web harness heartbeats this legacy-shaped row while fixtures exist.
+    let fixture = "loadtest-agent-8901";
+    insert_test_instance(&pool, fixture).await?;
+    let pod = connected_pod("candidate");
+    heartbeat(&pool, &pod, true, &[]).await?;
+    assert!(pod.admits_work());
+    assert!(pod.maintains_caches());
+    insert_test_instance(&pool, fixture).await?;
+    heartbeat(&pool, &pod, true, &[]).await?;
+    assert!(pod.maintains_caches());
+
+    // The simulator writes live recordings without a Discord voice lease.
+    let temp = tempfile::tempdir()?;
+    recordings::create_recording_for_test(
+        &pool,
+        41,
+        50,
+        11,
+        chrono::Utc::now(),
+        recordings::RecordingOwner {
+            instance_id: fixture,
+            recorder_id: "synthetic-recorder",
+        },
+        temp.path(),
+    )
+    .await?;
+    let report = logical_recordings::recover_stale_sessions(
+        &pool,
+        chrono::Utc::now().timestamp_millis(),
+        120,
+        None,
+    )
+    .await?;
+    assert_eq!(report.stale_active_finalized, 0);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
 async fn a_warming_pod_yields_to_legacy_until_the_last_incumbent_drains(
     pool: PgPool,
@@ -1916,17 +1972,7 @@ async fn a_warming_pod_yields_to_legacy_until_the_last_incumbent_drains(
     heartbeat(&pool, &service, true, &[]).await?;
     assert!(service.admits_work());
     assert!(!service.maintains_caches());
-    let pod = RuntimeState::new(RuntimeConfig {
-        pod_name: Some("bot-1".into()),
-        instance_id: "candidate".into(),
-        ..service.config().clone()
-    });
-    {
-        let mut a = pod.admission();
-        a.gateway = true;
-        a.cache = true;
-        a.grpc = true;
-    }
+    let pod = connected_pod("candidate");
     heartbeat(&pool, &pod, true, &[]).await?;
     assert!(!pod.admits_work());
     let guild = GuildId::new(101);
@@ -2122,21 +2168,7 @@ async fn simultaneous_cold_starts_admit_one_pod_and_warm_the_other(
     pool: PgPool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::database::runtime::{heartbeat, upsert_instance};
-    let pod = |name: &str| {
-        let state = RuntimeState::new(RuntimeConfig {
-            instance_id: name.to_owned(),
-            pod_name: Some(name.to_owned()),
-            ..test_runtime("template".into()).config().clone()
-        });
-        {
-            let mut a = state.admission();
-            a.cache = true;
-            a.gateway = true;
-            a.grpc = true;
-        }
-        state
-    };
-    let (a, b) = (pod("a"), pod("b"));
+    let (a, b) = (connected_pod("a"), connected_pod("b"));
     tokio::try_join!(upsert_instance(&pool, &a), upsert_instance(&pool, &b))?;
     tokio::try_join!(
         heartbeat(&pool, &a, true, &[]),
