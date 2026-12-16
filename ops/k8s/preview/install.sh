@@ -32,28 +32,8 @@ chmod 0600 "$conf/docker.json"
 # Explicit same-user rule and a reject fallback precede generic host rules.
 # No changes to production/staging auth, listeners or connection limits.
 pg() { runuser -u postgres -- psql -XqAt -d postgres -v ON_ERROR_STOP=1 -c "$1"; }
-hba=$(pg "SHOW hba_file")
-[[ $(pg "SHOW server_version_num") -ge 160000 ]]
-fragment="$(dirname "$hba")/sakiot-k3s-previews.conf"
-cat >"$fragment" <<'HBA'
-host sameuser /^sakiot_kp_ 10.42.0.0/16 scram-sha-256
-host all /^sakiot_kp_ all reject
-HBA
-chown postgres:postgres "$fragment"
-line="include 'sakiot-k3s-previews.conf'"
-introduced=false
-if ! grep -Fxq "$line" "$hba"; then
-    introduced=true
-    cp -p "$hba" "$conf/pg_hba.before"
-    sed -i "1i$line" "$hba"
-fi
-[[ $(head -1 "$hba") == "$line" ]]
-if [[ $(pg "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL") != 0 ]]; then
-    if "$introduced"; then cp -p "$conf/pg_hba.before" "$hba"; fi
-    echo "Invalid pg_hba configuration, PostgreSQL was not reloaded" >&2
-    exit 1
-fi
-[[ $(pg "SELECT pg_reload_conf()") == t ]]
+# shellcheck source=install-hba.sh
+( . "$here/install-hba.sh" )
 kubectl apply -f "$here/priority.yaml"
 
 token=$(sed -n 's/^CLOUDFLARE_API_TOKEN=//p' /etc/sakiot/preview-cloudflare.env)

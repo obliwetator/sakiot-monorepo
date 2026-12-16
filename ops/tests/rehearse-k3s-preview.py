@@ -55,13 +55,13 @@ def cluster(tmp, releases):
     docker("cp", preview.HERE / "base", NAME + ":/base")
     docker("exec", NAME, "sed", "-i", "s/172.18.0.1/" + address(DB) + "/", "/base/isolation.yaml")
     # Docker NAT gives PostgreSQL the node IP. On the VPS it sees the pod IP.
-    hba = (preview.HERE / "install.sh").read_text().split("<<'HBA'\n")[1].split("\nHBA")[0]
-    docker("exec", "-i", "-u", "postgres", DB, "sh", "-ec",
-           'cat > "$PGDATA/sakiot-k3s-previews.conf"; '
-           'grep -q sakiot-k3s-previews "$PGDATA/pg_hba.conf" || '
-           'sed -i "1iinclude sakiot-k3s-previews.conf" "$PGDATA/pg_hba.conf"; '
-           'psql -U postgres -c "SELECT pg_reload_conf()"',
-           data=hba.replace("10.42.0.0/16", address(NAME) + "/32") + "\n")
+    hba = (preview.HERE / "install-hba.sh").read_text()
+    docker("exec", "-i", DB, "sh", "-es", data=(
+        'umask 077\nconf=/tmp\n'
+        'pg() { psql -U postgres -XqAt -d postgres -v ON_ERROR_STOP=1 -c "$1"; }\n'
+        + hba.replace("10.42.0.0/16", address(NAME) + "/32")))
+    assert preview.sql("SELECT count(*) FROM pg_hba_file_rules "
+                       "WHERE file_name LIKE '%/sakiot-k3s-previews.conf'") == "2"
     for _ in range(60):
         probe = subprocess.run(["docker", "exec", NAME, "kubectl", "get", "nodes"], capture_output=True)
         if b" Ready " in probe.stdout:
