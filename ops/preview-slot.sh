@@ -52,6 +52,13 @@ DOMAIN="${PREVIEW_DOMAIN:-preview.patrykstyla.com}"
 # slot state.
 STATE_ROOT="${SAKIOT_PREVIEW_STATE_ROOT:-}"
 SUBDOMAIN="${SLOT}.${DOMAIN}"
+# Serialize legacy and k3s provisioning while the two workflows coexist.
+k3s_state="${STATE_ROOT}/var/lib/sakiot-k3s-previews"
+if [[ -d "$k3s_state" ]]; then
+    exec 9>>"$k3s_state/lock"
+    flock 9
+    [[ ! -f "$k3s_state/preview-$SLOT" ]] || die "slot is managed by k3s"
+fi
 [[ "$(id -u)" -eq 0 ]] || die "run as root"
 
 # The shared env file holds CERTBOT_EMAIL. Both paths are overridable so the
@@ -463,7 +470,6 @@ elif [[ "$ACTION" = remove ]]; then
         if ! command -v rclone >/dev/null 2>&1; then
             log "warning: rclone missing; skipping B2 purge for ${SLOT}"
         else
-            b2_endpoint="$(sed -n 's/^SAKIOT_MEDIA_S3_ENDPOINT=//p' "$ENV_FILE" 2>/dev/null | head -n1)"
             b2_bucket="$(sed -n 's/^SAKIOT_MEDIA_S3_BUCKET=//p' "$ENV_FILE" 2>/dev/null | head -n1)"
             preview_db="sakiot_preview_${SLOT}"
             if [[ -z "$b2_bucket" ]] || [[ ! -f "$ENV_FILE" ]] \

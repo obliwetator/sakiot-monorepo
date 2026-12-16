@@ -214,8 +214,9 @@ A third environment, `preview`, holds the same four secrets with a key of its
 own, for branch previews. Every key reaches the VPS through the forced command
 (`ops/ssh/forced-command`). The deploy key accepts `release`, `release-ci`,
 `release-promoted`, `rollback`, `staging` and `staging-ci`. The preview key,
-authorized with `forced-command preview`, accepts only `preview-upload`,
-`preview-ci`, `preview-up` and `preview-remove`:
+authorized with `forced-command preview`, accepts `preview-upload`,
+`preview-ci`, `preview-up`, `preview-remove` and the three
+[k3s preview commands](k8s/preview/README.md). Install it with the following command.
 
 ```sh
 # As root on the VPS, with the preview key's public half:
@@ -223,7 +224,8 @@ printf 'restrict,command="/usr/local/lib/sakiot-deploy/ssh/forced-command previe
   'ssh-ed25519 AAAA... sakiot-preview-deploy' >>/var/lib/sakiot/.ssh/authorized_keys
 ```
 
-No token is stored on the VPS. Deploy workflows send their job-scoped,
+The k3s preview installer stores a separate pull credential on the host.
+The systemd workflows send their job-scoped,
 read-only `GITHUB_TOKEN` over SSH stdin; it authenticates a Git protocol v2
 fetch through an ephemeral askpass file and is deleted when the fetch ends.
 Keep `permissions.contents` at `read` (only the staging auto-tag job has
@@ -323,6 +325,11 @@ retention is 365 days.
 A preview slot runs the web server and frontend for one branch, with no
 Discord bot and dev login only, so several branches can be tested side by side
 without touching staging. Bot behavior is exercised on staging.
+
+For the opt-in k3s path, follow the [preview runbook](k8s/preview/README.md).
+Use an explicit `deploy` dispatch to test a fresh slot. The repository variable
+`PREVIEW_RUNTIME=k3s` switches automatic pushes and branch deletion. The rest
+of this section documents the default systemd path and its rollback tooling.
 
 ### Automatic lifecycle
 

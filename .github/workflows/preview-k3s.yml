@@ -1,0 +1,190 @@
+name: Preview on k3s
+
+on:
+  workflow_call:
+    inputs:
+      slot: {type: string, required: true}
+      owner: {type: string, required: true}
+      operation: {type: string, required: true}
+
+permissions: {}
+
+jobs:
+  plan:
+    if: inputs.operation == 'deploy'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Find the previous successful preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last=$(gh run list --workflow deploy-preview.yml --branch "$GITHUB_REF_NAME" \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -n "$last" ]]; then
+            gh run download "$last" -n preview-release -D prior || echo "No previous preview manifest"
+          fi
+      - id: plan
+        env:
+          SLOT: ${{ inputs.slot }}
+        run: |
+          set -euo pipefail
+          python3 -B ops/k8s/preview/plan.py > plan.json
+          echo "builds=$(jq -c .builds plan.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k3s-build-plan
+          path: plan.json
+
+  build:
+    needs: plan
+    if: needs.plan.result == 'success' && needs.plan.outputs.builds != '[]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        component: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build without registry or SSH credentials
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          args=()
+          file=$COMPONENT
+          case "$COMPONENT" in
+            web) file=services; args=(--target web --build-arg VARIANT=staging) ;;
+            frontend) args=(--build-arg "REVISION=$GITHUB_SHA") ;;
+          esac
+          docker buildx build --platform linux/amd64 --provenance=false \
+            -f "ops/images/$file.Dockerfile" "${args[@]}" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "preview-$COMPONENT:built" --output "type=docker,dest=$COMPONENT.tar" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k3s-build-${{ matrix.component }}
+          path: ${{ matrix.component }}.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.build.result == 'success' || needs.plan.outputs.builds == '[]')
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: k3s-build-*
+          merge-multiple: true
+      - name: Push without running branch images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          jq 'del(.builds)' plan.json > release.json
+          for component in web frontend migrate; do
+            repo="ghcr.io/${GITHUB_REPOSITORY,,}/sakiot-preview-$component"
+            if jq -e --arg k "$component" '.builds | index($k) != null' plan.json >/dev/null; then
+              tag="${repo}:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+              docker load -i "$component.tar"
+              docker tag "preview-$component:built" "$tag"
+              docker push --platform linux/amd64 "$tag" | tee push.log
+              digest=$(awk '/: digest: sha256:/ {print $3}' push.log)
+            else
+              digest=$(jq -er --arg k "$component" '.images[$k]' plan.json)
+            fi
+            revision=$(jq -er --arg k "$component" '.revisions[$k]' plan.json)
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            docker pull "$repo@$digest"
+            test "$(docker inspect "$repo@$digest" | jq -r '.[0].Config.Labels["org.opencontainers.image.revision"]')" = "$revision"
+            jq --arg key "$component" --arg digest "$digest" '.images[$key]=$digest' release.json > next.json
+            mv next.json release.json
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-release
+          path: release.json
+          if-no-files-found: error
+
+  operate:
+    needs: publish
+    if: >-
+      !cancelled() && (needs.publish.result == 'success' ||
+      inputs.operation == 'remove' || inputs.operation == 'rollback')
+    runs-on: ubuntu-24.04
+    environment: preview
+    concurrency:
+      group: preview-${{ inputs.slot }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.operation == 'deploy'
+        with:
+          name: preview-release
+      - name: Check branch head before deployment
+        if: inputs.operation == 'deploy' || github.event_name == 'delete'
+        env:
+          DELETED: ${{ github.event.ref }}
+        run: |
+          set -euo pipefail
+          ref=$GITHUB_REF_NAME
+          if [[ "$GITHUB_EVENT_NAME" == delete ]]; then ref=$DELETED; fi
+          git check-ref-format "refs/heads/$ref"
+          head=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/heads/$ref" | cut -f1)
+          if [[ "$GITHUB_EVENT_NAME" == delete ]]; then
+            [[ -z "$head" ]] || { echo "Branch recreated, refusing teardown"; exit 1; }
+          else
+            [[ "$head" == "$GITHUB_SHA" ]] || { echo "Stale preview commit"; exit 1; }
+          fi
+      - name: Apply through the preview-only key
+        env:
+          SLOT: ${{ inputs.slot }}
+          OWNER: ${{ inputs.owner }}
+          OP: ${{ inputs.operation }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" >"$key"
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >"$HOME/.ssh/known_hosts"
+          if [[ "$OP" == deploy ]]; then
+            jq '{sha,images,revisions,migrations}' release.json > request.json
+            frontend=$(jq -er '.revisions.frontend' release.json)
+          else
+            : > request.json
+          fi
+          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "preview-k3s-$OP $SLOT $OWNER" < request.json
+          if [[ "$OP" == deploy ]]; then
+            for _ in {1..18}; do
+              if curl -fsS --max-time 8 "https://$SLOT.preview.patrykstyla.com/version.json" \
+                | jq -e --arg sha "$frontend" '.commitSha==$sha'; then exit 0; fi
+              sleep 5
+            done
+            echo "Preview HTTPS revision check failed" >&2
+            exit 1
+          fi

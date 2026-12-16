@@ -7,3 +7,5 @@ sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/systemctl-wrapper *
 # add/remove DNS records, nginx vhosts, systemd units, certs, and databases
 # for a valid slot name.
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/preview-slot.sh *
+# Only the installed helper renders manifests and controls preview resources.
+sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/preview/preview.py *

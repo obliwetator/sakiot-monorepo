@@ -1,11 +1,13 @@
 name: Deploy preview
 
+# Set PREVIEW_RUNTIME=k3s after bootstrap. Explicit k3s dispatches also work
+# before the switch. The legacy jobs below remain the default for rollback.
 # Automatic per-branch preview instances. Every push to a non-main branch
 # (docs-only pushes skipped) provisions a slot named after the branch and
 # deploys the pushed commit into it; deleting the branch tears the slot down
 # again (DNS record, cert, vhost, unit, and database). A manual deploy runs on
 # the branch it is dispatched from ("Use workflow from"), so CI tests the exact
-# commit that gets deployed; only the slot is an input.
+# commit that gets deployed. Explicit k3s actions use the specified slot.
 #
 # A branch is untrusted, and so is this file as it exists on a branch. So:
 # - The branch is built here, on GitHub's runners, by jobs that hold no
@@ -30,6 +32,11 @@ on:
   delete:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Use the default runtime or explicitly operate a k3s slot
+        type: choice
+        options: [default, deploy, remove, rollback]
+        default: default
       slot:
         description: Preview slot (DNS-safe name, e.g. clip-editor)
         required: true
@@ -42,7 +49,7 @@ jobs:
   # Suites affected since the last commit a successful preview run verified on
   # this branch; a new branch runs every suite.
   test:
-    if: github.event_name != 'delete'
+    if: github.event_name != 'delete' && inputs.operation != 'remove' && inputs.operation != 'rollback'
     permissions:
       contents: read
       actions: read
@@ -55,6 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       slot: ${{ steps.derive.outputs.slot }}
+      owner: ${{ steps.derive.outputs.owner }}
     steps:
       - name: Derive preview slot
         id: derive
@@ -91,6 +99,10 @@ jobs:
               ;;
           esac
 
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && ! "$slot" =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]]; then
+            echo "Enter a DNS label of at most 32 characters" >&2
+            exit 1
+          fi
           slot="${slot:0:32}"
           slot="${slot%%-}"
           if [[ -z "${slot}" ]]; then
@@ -102,12 +114,29 @@ jobs:
             exit 1
           fi
           echo "slot=${slot}" >>"${GITHUB_OUTPUT}"
+          echo "owner=$(printf '%s' "${branch}" | sha256sum | cut -d ' ' -f1)" >>"${GITHUB_OUTPUT}"
+
+  k3s:
+    needs: [test, compute]
+    if: >-
+      !cancelled() && (vars.PREVIEW_RUNTIME == 'k3s' || (github.event_name == 'workflow_dispatch' && inputs.operation != 'default')) && needs.compute.result == 'success' &&
+      needs.compute.outputs.slot != '' &&
+      (needs.test.result == 'success' || inputs.operation == 'remove' || inputs.operation == 'rollback' || (github.event_name == 'delete' && github.event.ref_type == 'branch'))
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    uses: ./.github/workflows/preview-k3s.yml
+    with:
+      slot: ${{ needs.compute.outputs.slot }}
+      owner: ${{ needs.compute.outputs.owner }}
+      operation: ${{ github.event_name == 'delete' && 'remove' || (inputs.operation == 'rollback' || inputs.operation == 'remove') && inputs.operation || 'deploy' }}
 
   # The web server, built in the Debian release the VPS runs or older, so its
   # glibc is no newer than the VPS's. Built exactly as the deploy engine
   # builds a preview: release, with dev login.
   build-web:
-    if: github.event_name != 'delete' && needs.compute.outputs.slot != ''
+    if: vars.PREVIEW_RUNTIME != 'k3s' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'default') && github.event_name != 'delete' && needs.compute.outputs.slot != ''
     needs: compute
     runs-on: ubuntu-latest
     container:
@@ -140,7 +169,7 @@ jobs:
   # The frontend bundle, with the slot's API origin, as the deploy engine
   # derives it from preview.env.
   build-frontend:
-    if: github.event_name != 'delete' && needs.compute.outputs.slot != ''
+    if: vars.PREVIEW_RUNTIME != 'k3s' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'default') && github.event_name != 'delete' && needs.compute.outputs.slot != ''
     needs: compute
     runs-on: ubuntu-latest
     defaults:
@@ -196,7 +225,7 @@ jobs:
           retention-days: 1
 
   deploy:
-    if: github.event_name != 'delete' && needs.compute.outputs.slot != ''
+    if: vars.PREVIEW_RUNTIME != 'k3s' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'default') && github.event_name != 'delete' && needs.compute.outputs.slot != ''
     needs: [test, compute, build-web, build-frontend]
     runs-on: ubuntu-latest
     # Its SSH key reaches only the preview verbs (ops/ssh/forced-command).
@@ -318,7 +347,7 @@ jobs:
             || { echo "error: preview is on '${deployed_sha}', expected ${PREVIEW_SHA}"; exit 1; }
 
   teardown:
-    if: github.event_name == 'delete' && github.event.ref_type == 'branch' && needs.compute.outputs.slot != ''
+    if: vars.PREVIEW_RUNTIME != 'k3s' && github.event_name == 'delete' && github.event.ref_type == 'branch' && needs.compute.outputs.slot != ''
     needs: compute
     runs-on: ubuntu-latest
     environment: preview

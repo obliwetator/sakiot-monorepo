@@ -58,6 +58,8 @@ install -d -o root -g root -m 0755 "${install_root}"
 cp -a "${script_dir}/." "${install_root}/"
 # The Rust engine is installed as a built binary below, never as source.
 rm -rf "${install_root}/sakiot-deploy"
+install -m 0644 "${script_dir}/../scripts/dev-seed.sql" "${install_root}/k8s/preview/seed.sql"
+chmod 0755 "${install_root}/k8s/preview/preview.py"
 install -d -o root -g root -m 0755 "${install_root}/backup"
 cp -a "${script_dir}/../sakiot-db/ops/backup/." "${install_root}/backup/"
 cp -a "${script_dir}/../sakiot-db/migrations" "${install_root}/backup/migrations"

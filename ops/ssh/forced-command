@@ -19,6 +19,11 @@ case "${1:-}" in
 esac
 
 if [[ "${key}" == "preview" ]]; then
+  if [[ "${original}" =~ ^preview-k3s-(deploy|rollback|remove)\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{64})$ ]]; then
+    exec sudo -n "${script_dir}/k8s/preview/preview.py" \
+      "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  fi
+
   if [[ "${original}" =~ ^preview-upload\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{40})\ ([0-9a-f]{64})$ ]]; then
     exec "${script_dir}/deploy" preview-upload \
       "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"

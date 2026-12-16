@@ -97,6 +97,22 @@ preview_remove_actual="$(
 )"
 [[ "${preview_remove_actual}" == "clip-editor --remove" ]]
 
+mkdir -p "${temporary}/ops/k8s/preview"
+cp "${temporary}/ops/preview-slot.sh" "${temporary}/ops/k8s/preview/preview.py"
+for action in deploy rollback remove; do
+  actual="$(PATH="${temporary}/bin:${PATH}" \
+    SSH_ORIGINAL_COMMAND="preview-k3s-${action} one ${digest}" \
+    "${temporary}/ops/ssh/forced-command" preview)"
+  [[ "$actual" == "${action} one ${digest}" ]]
+done
+for bad in "deploy ../other" "deploy one --help" "get production"; do
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="preview-k3s-${bad} ${digest}" \
+      "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
+    echo "unexpected k3s command accepted" >&2
+    exit 1
+  fi
+done
+
 # Neither key reaches the other's verbs.
 for command in \
   "release v1.2.3 ${sha}" \
@@ -115,6 +131,9 @@ done
 for command in \
   "preview-upload clip-editor ${sha} ${digest}" \
   "preview-ci clip-editor ${sha}" \
+  "preview-k3s-deploy one ${digest}" \
+  "preview-k3s-remove one ${digest}" \
+  "preview-k3s-rollback one ${digest}" \
   "preview-up clip-editor" \
   "preview-remove clip-editor"; do
   if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="${command}" \
