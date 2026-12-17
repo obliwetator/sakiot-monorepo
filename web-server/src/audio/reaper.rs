@@ -83,6 +83,7 @@ async fn sweep_mix_dirs(root: &str) -> std::io::Result<u32> {
                             removed += 1;
                             info!(path = %path.display(), "mix cache reaper: removed");
                         }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => {
                             warn!(path = %path.display(), "mix cache reaper: remove failed: {:?}", e);
                         }

@@ -75,6 +75,11 @@ fn parse<T: FromStr>(key: &'static str, default: T) -> Result<T, ConfigError> {
     }
 }
 
+#[cfg(feature = "loadtest")]
+pub fn loadtest_enabled() -> Result<bool, ConfigError> {
+    parse("SAKIOT_LOADTEST_ENABLED", true)
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         let cors_allowed_origin = optional("CORS_ALLOWED_ORIGIN", "http://localhost:3000");

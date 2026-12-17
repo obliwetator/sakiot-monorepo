@@ -386,3 +386,42 @@ async fn lease_updates_skip_the_attempts_own_publication(pool: PgPool) -> TestRe
     assert!(!renew(&pool, &job.id, &job.token).await?);
     Ok(())
 }
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn two_web_pools_share_media_and_composition_limits(pool: PgPool) -> TestResult {
+    use crate::media_jobs::{self, MediaJobRequest};
+    let peer = PgPool::connect_with((*pool.connect_options()).clone()).await?;
+    for n in 1..=2 {
+        submit(&pool, &format!("compose-{n}"), &snapshot()).await?;
+    }
+    for session_id in 1..=6 {
+        let key = format!("download-{session_id}");
+        media_jobs::enqueue(
+            &pool,
+            None,
+            crate::permissions::Viewer::discord(session_id),
+            &key,
+            &key,
+            &MediaJobRequest::SessionDownload {
+                session_id,
+                start: None,
+                end: None,
+                remove_silence: false,
+            },
+        )
+        .await?;
+    }
+    let (first, second) = tokio::try_join!(claim(&pool), claim(&peer))?;
+    assert_ne!(first.is_some(), second.is_some());
+    let mut jobs = std::collections::HashSet::new();
+    for _ in 0..3 {
+        let (left, right) = tokio::try_join!(media_jobs::claim(&pool), media_jobs::claim(&peer))?;
+        for job in [left, right].into_iter().flatten() {
+            assert!(jobs.insert(job.id));
+        }
+    }
+    assert_eq!(jobs.len(), 3);
+    assert!(claim(&peer).await?.is_none());
+    peer.close().await;
+    Ok(())
+}

@@ -7,6 +7,7 @@ trap 'rm -rf "${temporary}"' EXIT
 
 mkdir -p "${temporary}/ops/ssh"
 cp "${test_dir}/../ssh/forced-command" "${temporary}/ops/ssh/forced-command"
+sed -i "s|/etc/sakiot/staging-shadow.lock|${temporary}/shadow.lock|g" "${temporary}/ops/ssh/forced-command"
 cat >"${temporary}/ops/deploy" <<'EOF'
 #!/usr/bin/env bash
 printf '%s|%s\n' "${SAKIOT_GITHUB_TOKEN_STDIN:-0}" "$*"
@@ -190,3 +191,30 @@ if SSH_ORIGINAL_COMMAND="bash" \
   echo "forced command accepted interactive shell" >&2
   exit 1
 fi
+
+# Test the opt-in path with a temporary lock and stub helper only.
+mkdir -p "${temporary}/ops/k8s/shadow"
+cat >"${temporary}/ops/k8s/shadow/shadow.py" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == before-primary ]]; then
+  echo parked
+  exit 0
+fi
+echo "$*"
+STUB
+chmod +x "${temporary}/ops/k8s/shadow/shadow.py"
+touch "${temporary}/shadow.lock"
+for action in deploy check park; do
+  actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-shadow-$action" \
+    "${temporary}/ops/ssh/forced-command")"
+  [[ $actual == "$action" ]]
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-shadow-$action" \
+      "${temporary}/ops/ssh/forced-command" preview 2>/dev/null; then exit 1; fi
+done
+for bad in before-primary "deploy extra" "park; id" remove; do
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-shadow-$bad" \
+      "${temporary}/ops/ssh/forced-command" 2>/dev/null; then exit 1; fi
+done
+actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-ci $sha prepare v1.2.3" \
+    "${temporary}/ops/ssh/forced-command")"
+[[ "$actual" == $'parked\n'"1|stage-ci $sha --prepare-production v1.2.3" ]]

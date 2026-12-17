@@ -105,12 +105,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let cfg = Config::from_env()?;
     #[cfg(feature = "loadtest")]
-    let loadtest_state = web_server::loadtest::init(&cfg)?;
+    // Only one simulator may own fixture guilds on a shared database.
+    // The staging shadow still needs dev login and ordinary media workers.
+    let loadtest_state = if web_server::config::loadtest_enabled()? {
+        Some(web_server::loadtest::init(&cfg)?)
+    } else {
+        None
+    };
     let deletion_policy = DeletionPolicy {
         allow_permanent: cfg.recording_permanent_delete_enabled,
     };
     let media_archive = MediaArchive::from_env().await?;
     init_telemetry(cfg.port);
+    #[cfg(feature = "loadtest")]
+    if loadtest_state.is_none() {
+        tracing::info!("load-test routes and synthetic agent disabled");
+    }
     if deletion_policy.allow_permanent {
         tracing::warn!(
             "permanent recording deletion enabled: managers' mode=permanent requests and speakers' erasures past their grace period are purged"
@@ -217,7 +227,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .configure(web_server::recording_privacy::configure)
             .configure(web_server::realtime::configure);
         #[cfg(feature = "loadtest")]
-        let api_scope = api_scope.service(web_server::loadtest::scope(loadtest_state.clone()));
+        let api_scope = match &loadtest_state {
+            Some(state) => api_scope.service(web_server::loadtest::scope(state.clone())),
+            None => api_scope,
+        };
 
         let (json_config, path_config, query_config) = web_server::errors::extractor_configs();
         App::new()

@@ -424,6 +424,16 @@ struct CacheEntry {
     kind: CacheEntryKind,
 }
 
+// Another web process can reap an entry between readdir and stat.
+// DirEntry::metadata does not follow symlinks.
+async fn cache_metadata(entry: &tokio::fs::DirEntry) -> std::io::Result<Option<std::fs::Metadata>> {
+    match entry.metadata().await {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 async fn collect_file_cache(
     root: &Path,
     entries: &mut Vec<CacheEntry>,
@@ -437,7 +447,10 @@ async fn collect_file_cache(
             Err(error) => return Err(error.into()),
         };
         while let Some(child) = children.next_entry().await? {
-            let file_type = child.file_type().await?;
+            let Some(metadata) = cache_metadata(&child).await? else {
+                continue;
+            };
+            let file_type = metadata.file_type();
             if file_type.is_dir() {
                 directories.push(child.path());
                 continue;
@@ -445,7 +458,6 @@ async fn collect_file_cache(
             if !file_type.is_file() {
                 continue;
             }
-            let metadata = child.metadata().await?;
             let bytes = metadata.len();
             *total = total.saturating_add(bytes);
             entries.push(CacheEntry {
@@ -472,13 +484,15 @@ async fn collect_mix_cache(
             Err(error) => return Err(error.into()),
         };
         while let Some(child) = children.next_entry().await? {
-            if !child.file_type().await?.is_dir() {
+            let Some(metadata) = cache_metadata(&child).await? else {
+                continue;
+            };
+            if !metadata.file_type().is_dir() {
                 continue;
             }
             let name = child.file_name();
             let name = name.to_string_lossy();
             if name.starts_with("mix-") {
-                let metadata = child.metadata().await?;
                 let bytes = directory_bytes(&child.path()).await?;
                 *total = total.saturating_add(bytes);
                 entries.push(CacheEntry {
@@ -500,13 +514,20 @@ async fn directory_bytes(path: &Path) -> Result<u64, crate::errors::AppError> {
     let mut total = 0u64;
     let mut directories = vec![path.to_path_buf()];
     while let Some(directory) = directories.pop() {
-        let mut children = tokio::fs::read_dir(directory).await?;
+        let mut children = match tokio::fs::read_dir(directory).await {
+            Ok(children) => children,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         while let Some(child) = children.next_entry().await? {
-            let file_type = child.file_type().await?;
+            let Some(metadata) = cache_metadata(&child).await? else {
+                continue;
+            };
+            let file_type = metadata.file_type();
             if file_type.is_dir() {
                 directories.push(child.path());
             } else if file_type.is_file() {
-                total = total.saturating_add(child.metadata().await?.len());
+                total = total.saturating_add(metadata.len());
             }
         }
     }
@@ -640,6 +661,23 @@ enum ProcessingError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn overlapping_sweeps_tolerate_vanished_entries() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let mix = root.path().join("mix-old");
+        tokio::fs::create_dir(&mix).await?;
+        let entry = tokio::fs::read_dir(root.path())
+            .await?
+            .next_entry()
+            .await?
+            .unwrap();
+        tokio::fs::remove_dir(&mix).await?;
+        assert!(cache_metadata(&entry).await?.is_none());
+        assert_eq!(directory_bytes(&mix).await?, 0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cache_cap_evicts_oldest_entries_first() -> Result<(), Box<dyn std::error::Error>> {

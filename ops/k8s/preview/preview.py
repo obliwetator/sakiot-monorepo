@@ -83,18 +83,13 @@ def preflight(count):
     return 12 * (count + 1) <= min(available, 36)
 
 
-class Slot:
-    def __init__(self, slot, owner):
-        if not re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", slot):
-            raise ValueError("invalid slot")
-        if not re.fullmatch("[a-f0-9]{64}", owner):
-            raise ValueError("invalid branch fingerprint")
-        self.slot = slot
-        self.owner = owner
-        self.ns = PREFIX + slot
-        self.path = STATE / self.ns
-        self.db = "sakiot_kp_" + slot.replace("-", "_")
-        self.host = slot + ".preview.patrykstyla.com"
+class WebStack:
+    """Common deployment and verification. Lifecycle and data stay environment-specific."""
+    def image(self, release, name):
+        return r.image(release, name)
+
+    def job(self, action, release, attempt):
+        return r.job(action, release, attempt)
 
     def kube(self, *args, scoped=False, obj=None):
         cmd = ["kubectl", "-n", self.ns]
@@ -108,6 +103,109 @@ class Slot:
 
     def app(self, *args, **kwargs):
         return self.kube(*args, scoped=True, **kwargs)
+
+    def task(self, action, release, attempt):
+        obj = self.job(action, release, attempt)
+        name = obj["metadata"]["name"]
+        args = ("get", "job", name, "-o", "json")
+        if not self.app(*args, "--ignore-not-found"):
+            self.app("create", obj=obj)
+        deadline = time.monotonic() + 330
+        while time.monotonic() < deadline:
+            result = job_result(json.loads(self.app(*args)))
+            if result == "Complete":
+                return
+            if result == "Failed":
+                raise RuntimeError(f"{name} failed, inspect the Job")
+            time.sleep(3)
+        raise RuntimeError(f"timeout waiting for {name}, retry the same release")
+
+    def http(self, address, port, path):
+        # Only connect to a Service allocated by the cluster. Never follow
+        # redirects or pass a credential to an untrusted HTTP endpoint.
+        return run(["curl", "--silent", "--show-error", "--max-time", "6",
+                    "--max-filesize", "1048576", "--noproxy", "*", "-w", "\\n%{http_code}",
+                    f"http://{address}:{port}/{path}"])
+
+    def verify(self, name, release):
+        dep = json.loads(self.app("get", "deployment", name, "-o", "json"))
+        status = dep["status"]
+        if (dep["metadata"]["generation"] != status["observedGeneration"]
+                or status.get("updatedReplicas") != 1 or status.get("availableReplicas") != 1
+                or dep["spec"]["template"]["spec"]["containers"][0]["image"] != self.image(release, name)):
+            raise RuntimeError("unexpected deployment revision")
+        pods = json.loads(self.app("get", "pods", "-l", "app=" + name, "-o", "json"))["items"]
+        ready = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
+        if len(ready) != 1:
+            raise RuntimeError("expected one non-terminating pod")
+        container = ready[0]["status"]["containerStatuses"][0]
+        if (not container["ready"] or container["imageID"].split("@")[-1] != release["images"][name]
+                or ready[0]["spec"]["containers"][0]["image"] != self.image(release, name)):
+            raise RuntimeError("unexpected live pod")
+        address = self.kube("get", "service", name, "-o", "jsonpath={.spec.clusterIP}")
+        for _ in range(12):
+            try:
+                raw = self.http(address, r.PORTS[name], "healthz" if name == "web" else "version.json")
+                body, code = raw.rsplit("\n", 1)
+                value = json.loads(body)
+                if name == "frontend":
+                    if code == "200" and value["commitSha"] == release["revisions"]["frontend"]:
+                        return
+                elif (value["release_id"] == release["revisions"]["web"] and value["database"] == "ready"
+                      and value["failed_workers"] == [] and (
+                          (code == "200" and value["status"] == "ok")
+                          or (code == "503" and value["status"] == "unavailable"
+                              and isinstance(value["queues"], dict)))):
+                    return
+            except (RuntimeError, ValueError, KeyError, TypeError):
+                pass
+            time.sleep(2)
+        raise RuntimeError(f"{name} revision or health check failed")
+
+    def rollout(self, release, attempt):
+        self.task("stage", release, attempt)
+        for name in ("web", "frontend"):
+            obj = self.deployment(name, release)
+            if name == "web" and not self.surge:
+                obj["spec"]["strategy"] = {"type": "Recreate", "rollingUpdate": None}
+            self.app("apply", obj=obj)
+            self.app("rollout", "status", f"deployment/{name}", "--timeout=310s")
+            self.verify(name, release)
+        self.check_route(release)
+        self.task("commit", release, attempt)
+
+    def check_route(self, release):
+        # Require the correct virtual host, certificate and both upstreams.
+        curl = ["curl", "-sS", "--max-time", "8", "--max-filesize", "1048576",
+                "--noproxy", "*", "--resolve", self.host + ":443:127.0.0.1"]
+        for _ in range(12):
+            try:
+                version = run([*curl, "-f", f"https://{self.host}/version.json"])
+                status = run([*curl, "-o", "/dev/null", "-w", "%{http_code}",
+                              f"https://{self.host}/api/dev_login"])
+                if status == "403" and json.loads(version)["commitSha"] == release["revisions"]["frontend"]:
+                    return
+            except (RuntimeError, KeyError, ValueError, TypeError):
+                pass
+            time.sleep(3)
+        raise RuntimeError("HTTPS route failed")
+
+
+class Slot(WebStack):
+    def __init__(self, slot, owner):
+        if not re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", slot):
+            raise ValueError("invalid slot")
+        if not re.fullmatch("[a-f0-9]{64}", owner):
+            raise ValueError("invalid branch fingerprint")
+        self.slot = slot
+        self.owner = owner
+        self.ns = PREFIX + slot
+        self.path = STATE / self.ns
+        self.db = "sakiot_kp_" + slot.replace("-", "_")
+        self.host = slot + ".preview.patrykstyla.com"
+
+    def deployment(self, name, release):
+        return r.deployment(name, release, self.slot)
 
     def bootstrap(self, state, exists):
         if not exists:
@@ -140,92 +238,6 @@ class Slot:
         }.items():
             self.kube("apply", obj=dict(apiVersion="v1", kind="ConfigMap",
                                         metadata=dict(name=name), data=files))
-
-    def task(self, action, release, attempt):
-        obj = r.job(action, release, attempt)
-        name = obj["metadata"]["name"]
-        args = ("get", "job", name, "-o", "json")
-        if not self.app(*args, "--ignore-not-found"):
-            self.app("create", obj=obj)
-        deadline = time.monotonic() + 330
-        while time.monotonic() < deadline:
-            result = job_result(json.loads(self.app(*args)))
-            if result == "Complete":
-                return
-            if result == "Failed":
-                raise RuntimeError(f"{name} failed, inspect the preview Job")
-            time.sleep(3)
-        raise RuntimeError(f"timeout waiting for {name}, retry the same release")
-
-    def http(self, address, port, path):
-        # Only connect to a Service allocated by the cluster. Never follow
-        # redirects or pass a credential to an untrusted HTTP endpoint.
-        return run(["curl", "--silent", "--show-error", "--max-time", "6",
-                    "--max-filesize", "1048576", "--noproxy", "*", "-w", "\\n%{http_code}",
-                    f"http://{address}:{port}/{path}"])
-
-    def verify(self, name, release):
-        dep = json.loads(self.app("get", "deployment", name, "-o", "json"))
-        status = dep["status"]
-        if (dep["metadata"]["generation"] != status["observedGeneration"]
-                or status.get("updatedReplicas") != 1 or status.get("availableReplicas") != 1
-                or dep["spec"]["template"]["spec"]["containers"][0]["image"] != r.image(release, name)):
-            raise RuntimeError("unexpected deployment revision")
-        pods = json.loads(self.app("get", "pods", "-l", "app=" + name, "-o", "json"))["items"]
-        ready = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
-        if len(ready) != 1:
-            raise RuntimeError("expected one non-terminating pod")
-        container = ready[0]["status"]["containerStatuses"][0]
-        if (not container["ready"] or container["imageID"].split("@")[-1] != release["images"][name]
-                or ready[0]["spec"]["containers"][0]["image"] != r.image(release, name)):
-            raise RuntimeError("unexpected live pod")
-        address = self.kube("get", "service", name, "-o", "jsonpath={.spec.clusterIP}")
-        for _ in range(12):
-            try:
-                raw = self.http(address, r.PORTS[name], "healthz" if name == "web" else "version.json")
-                body, code = raw.rsplit("\n", 1)
-                value = json.loads(body)
-                if name == "frontend":
-                    if code == "200" and value["commitSha"] == release["revisions"]["frontend"]:
-                        return
-                elif (value["release_id"] == release["revisions"]["web"] and value["database"] == "ready"
-                      and value["failed_workers"] == [] and (
-                          (code == "200" and value["status"] == "ok")
-                          or (code == "503" and value["status"] == "unavailable"
-                              and isinstance(value["queues"], dict)))):
-                    return
-            except (RuntimeError, ValueError, KeyError, TypeError):
-                pass
-            time.sleep(2)
-        raise RuntimeError(f"{name} revision or health check failed")
-
-    def rollout(self, release, attempt):
-        self.task("stage", release, attempt)
-        for name in ("web", "frontend"):
-            obj = r.deployment(name, release, self.slot)
-            if name == "web" and not self.surge:
-                obj["spec"]["strategy"] = {"type": "Recreate", "rollingUpdate": None}
-            self.app("apply", obj=obj)
-            self.app("rollout", "status", f"deployment/{name}", "--timeout=310s")
-            self.verify(name, release)
-        self.check_route(release)
-        self.task("commit", release, attempt)
-
-    def check_route(self, release):
-        # Require the correct virtual host, certificate and both upstreams.
-        curl = ["curl", "-sS", "--max-time", "8", "--max-filesize", "1048576",
-                "--noproxy", "*", "--resolve", self.host + ":443:127.0.0.1"]
-        for _ in range(12):
-            try:
-                version = run([*curl, "-f", f"https://{self.host}/version.json"])
-                status = run([*curl, "-o", "/dev/null", "-w", "%{http_code}",
-                              f"https://{self.host}/api/dev_login"])
-                if status == "403" and json.loads(version)["commitSha"] == release["revisions"]["frontend"]:
-                    return
-            except (RuntimeError, KeyError, ValueError, TypeError):
-                pass
-            time.sleep(3)
-        raise RuntimeError("HTTPS preview route failed")
 
     def remove(self, exists):
         if exists:

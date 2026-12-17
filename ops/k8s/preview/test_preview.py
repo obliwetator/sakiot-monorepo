@@ -38,6 +38,18 @@ class Contracts(unittest.TestCase):
                 r.validate(bad)
         r.validate(RELEASE)
 
+    def test_slot_uses_shared_rollout_with_preview_images(self):
+        slot = preview.Slot("one", OWNER)
+        slot.surge = False
+        with (patch.object(slot, "task") as task, patch.object(slot, "app") as app,
+              patch.object(slot, "verify") as verify, patch.object(slot, "check_route")):
+            slot.rollout(RELEASE, "attempt")
+        self.assertEqual([c.args[0] for c in task.call_args_list], ["stage", "commit"])
+        self.assertEqual([c.args[0] for c in verify.call_args_list], ["web", "frontend"])
+        web = app.call_args_list[0].kwargs["obj"]["spec"]
+        self.assertEqual(web["strategy"]["type"], "Recreate")
+        self.assertIn("/sakiot-preview-web@", web["template"]["spec"]["containers"][0]["image"])
+
     def test_scoped_templates(self):
         web, frontend = [r.deployment(k, RELEASE, "one") for k in r.PORTS]
         for obj in [web, frontend, *[r.job(k, RELEASE, "test") for k in ("migrate", "stage", "commit")]]:

@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(super) async fn claim(pool: &Pool<Postgres>) -> Result<Option<ClaimedMediaJob>, AppError> {
+pub(crate) async fn claim(pool: &Pool<Postgres>) -> Result<Option<ClaimedMediaJob>, AppError> {
     let mut tx = pool.begin().await?;
     sqlx::query!("SELECT pg_advisory_xact_lock($1)", QUEUE_LOCK)
         .execute(&mut *tx)

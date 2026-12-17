@@ -29,6 +29,8 @@ mod worker;
 pub use lease::{begin_publication, complete_publication, report_progress, track_progress};
 pub use worker::spawn_worker;
 
+#[cfg(test)]
+pub(crate) use lease::claim;
 use lease::*;
 
 /// The composition queue uses the same transaction lock for cross-queue limits.

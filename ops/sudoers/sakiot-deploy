@@ -9,3 +9,5 @@ sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/systemctl-wrapper *
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/preview-slot.sh *
 # Only the installed helper renders manifests and controls preview resources.
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/preview/preview.py *
+# The installed shadow helper accepts only fixed staging operations.
+sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py deploy, /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py check, /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py park, /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py before-primary

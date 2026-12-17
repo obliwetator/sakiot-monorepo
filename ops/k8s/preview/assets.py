@@ -1,4 +1,4 @@
-"""Single writer on the preview bundle PVC. Only the assets/ subtree is served."""
+"""Single writer on the bundle PVC. Only the assets/ subtree is served."""
 import filecmp
 import fcntl
 import json
@@ -10,7 +10,7 @@ import time
 WEEK = 7 * 86400
 
 
-def publish(root, key, source=None, now=None):
+def publish(root, key, source=None, now=None, retention=WEEK):
     """Stage an immutable bundle, or mark a verified switch and collect garbage."""
     now = int(time.time()) if now is None else now
     assets = root / "assets"
@@ -57,7 +57,7 @@ def publish(root, key, source=None, now=None):
                 elif record["retired"] is None:
                     record["retired"] = now
             for bundle, record in list(bundles.items()):
-                if bundle not in (key, state["previous"]) and now - record["retired"] >= WEEK:
+                if bundle not in (key, state["previous"]) and now - record["retired"] >= retention:
                     del bundles[bundle]
 
         tmp = root / "history.tmp"
@@ -71,4 +71,5 @@ def publish(root, key, source=None, now=None):
 
 
 if __name__ == "__main__":
-    publish(Path("/bundles"), sys.argv[2], Path("/input") if sys.argv[1] == "stage" else None)
+    publish(Path("/bundles"), sys.argv[2], Path("/input") if sys.argv[1] == "stage" else None,
+            retention=int(sys.argv[3]) * 86400 if len(sys.argv) == 4 else WEEK)
