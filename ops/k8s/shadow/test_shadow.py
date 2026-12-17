@@ -34,6 +34,23 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 shadow.settings(dict(ENV, **{key: value}), "172.18.0.1")
 
+    def test_collector_requires_private_publish_and_narrow_egress(self):
+        stack = shadow.Shadow()
+        binding = '[{"HostIp":"172.18.0.1","HostPort":"4317"}]'
+        with patch.object(preview, "run", return_value=binding + " 172.18.0.3") as inspect:
+            stack.collector = shadow.collector_address()
+            for bad in ("null 172.18.0.3", binding.replace("172.18.0.1", "127.0.0.1") + " 172.18.0.3",
+                        binding + " 10.0.0.5"):
+                inspect.return_value = bad
+                with self.assertRaises(RuntimeError):
+                    shadow.collector_address()
+        spec = stack.collector_policy()["spec"]
+        self.assertEqual(spec["podSelector"], {"matchLabels": {"app": "web"}})
+        self.assertEqual(spec["egress"], [{
+            "to": [{"ipBlock": {"cidr": "172.18.0.1/32"}}, {"ipBlock": {"cidr": "172.18.0.3/32"}}],
+            "ports": [{"protocol": "TCP", "port": 4317}],
+        }])
+
     def test_metrics_must_belong_to_the_current_pod(self):
         result = dict(data=dict(result=[dict(metric=dict(service_instance_id="web-old:8902:1"),
                                             value=[1, "1"])]))
@@ -97,6 +114,7 @@ class Contracts(unittest.TestCase):
             self.assertEqual(env["SAKIOT_LOADTEST_ENABLED"], "false")
             self.assertEqual(env["RELEASE_ID"], "b" * 40)
             self.assertEqual(env["DB_MAX_CONNECTIONS"], "8")
+            self.assertEqual(env["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://172.18.0.1:4317")
             self.assertEqual(env["SAKIOT_DATA_DIR"], web["workingDir"])
         spec = shadow.volume("test")["spec"]
         self.assertEqual(spec["persistentVolumeReclaimPolicy"], "Retain")

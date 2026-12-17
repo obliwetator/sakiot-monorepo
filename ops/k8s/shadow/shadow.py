@@ -109,8 +109,12 @@ def capacity():
 
 
 def collector_address():
-    value = preview.run(["docker", "inspect", "-f",
-                         "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", "otel-collector"])
+    info = preview.run(["docker", "inspect", "-f",
+                        '{{json (index .NetworkSettings.Ports "4317/tcp")}}'
+                        '{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}', "otel-collector"])
+    bindings, value = info.split()
+    if {"HostIp": preview.GATEWAY, "HostPort": "4317"} not in (json.loads(bindings) or []):
+        raise RuntimeError("publish OTLP gRPC on the private Docker gateway before deploying the shadow")
     if ipaddress.ip_address(value) not in ipaddress.ip_network("172.18.0.0/16"):
         raise RuntimeError("unexpected collector network")
     return value
@@ -187,7 +191,7 @@ class Shadow(preview.WebStack):
                        CORS_ALLOWED_ORIGIN=origin, OAUTH_ALLOWED_OPENER_ORIGINS=origin,
                        DISCORD_REDIRECT_URI=origin + "/api/discord_login",
                        OTEL_RESOURCE_ATTRIBUTES="deployment.environment=staging",
-                       OTEL_EXPORTER_OTLP_ENDPOINT=f"http://{self.collector}:4317")
+                       OTEL_EXPORTER_OTLP_ENDPOINT=f"http://{preview.GATEWAY}:4317")
             c["env"] = [dict(name=k, value=v) for k, v in env.items()]
             c["envFrom"] = [dict(secretRef=dict(name="web"))]
             obj["spec"]["template"]["metadata"]["annotations"] = {"sakiot.io/config": self.config_revision}
@@ -225,15 +229,20 @@ class Shadow(preview.WebStack):
         if claim["spec"]["volumeName"] != PV:
             raise RuntimeError("unexpected media binding")
 
+    def collector_policy(self):
+        # Docker DNAT rewrites the private published address to the collector.
+        # Allow exactly those two destinations regardless of policy hook order.
+        peers = [{"ipBlock": {"cidr": ip + "/32"}} for ip in (preview.GATEWAY, self.collector)]
+        return dict(apiVersion="networking.k8s.io/v1", kind="NetworkPolicy",
+                  metadata=dict(name="collector"), spec=dict(podSelector=dict(matchLabels=dict(app="web")),
+                  policyTypes=["Egress"], egress=[{"to": peers, "ports": [{"protocol": "TCP", "port": 4317}]}]))
+
     def bootstrap(self, values):
         if not self.owned():
             self.kube("create", obj=dict(apiVersion="v1", kind="Namespace", metadata=dict(
                 name=NS, labels={LABEL: "yes", "pod-security.kubernetes.io/enforce": "restricted"})))
         self.storage()
-        self.kube("apply", obj=dict(apiVersion="networking.k8s.io/v1", kind="NetworkPolicy",
-                  metadata=dict(name="collector"), spec=dict(podSelector=dict(matchLabels=dict(app="web")),
-                  policyTypes=["Egress"], egress=[{"to": [{"ipBlock": {"cidr": self.collector + "/32"}}],
-                                                  "ports": [{"protocol": "TCP", "port": 4317}]}])))
+        self.kube("apply", obj=self.collector_policy())
         self.kube("apply", obj=dict(apiVersion="v1", kind="ConfigMap", metadata=dict(name="publisher"),
                                     data={"assets.py": (preview.HERE / "assets.py").read_text()}))
         self.config_revision = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()

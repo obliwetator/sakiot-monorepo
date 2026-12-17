@@ -22,6 +22,13 @@ same nginx origin and no conflicting vhost. Check the existing wildcard
 first. The installer leaves DNS routing alone and uses DNS-01 for its own
 certificate. It installs a dedicated nginx file and validates before reload.
 
+In the host observability stack, keep the loopback OTLP bindings and publish
+gRPC on the private bridge gateway only (`172.18.0.1:4317:4317`). Docker
+forwards that address to the collector. The web pod's egress rule covers
+both addresses on TCP 4317. Redeploy if the collector changes container IP.
+Configure Alloy to read CRI logs for just the web and frontend containers in
+`staging-shadow` from a read-only pod log mount.
+
 ```sh
 sudo ops/update-deploy-engine.sh
 sudo ops/k8s/shadow/install.sh "$ACME_EMAIL"
@@ -62,8 +69,8 @@ Check extra bot drains and other clients before each rehearsal.
    blocks verification. Compare observed memory, disk waits, queue leases and
    PostgreSQL clients to a primary-only baseline. Confirm collector delivery
    with the Prometheus selector below. Confirm pod logs in Loki separately.
-   Direct Docker bridge routing to the collector depends on the host network.
-   Do not open a public collector port to fix connectivity.
+   In Loki, filter `{job="k3s",namespace="staging-shadow"}` by the current
+   pod names. In Tempo, search `{ resource.service.port = 8902 }` for this run.
 4. Run `park` after the rehearsal. This removes the two Deployments and
    their Secrets, leaving the Services, retained staging media claim and
    asset history available. The unused hostname returns 503. The helper
