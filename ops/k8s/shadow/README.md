@@ -62,7 +62,11 @@ Check extra bot drains and other clients before each rehearsal.
    require the staging dev secret. Open an existing recording, exercise byte
    ranges, a mix and a waveform, and reconnect the realtime socket. Use
    `check` after two minutes to repeat host and public verification and
-   require a Prometheus build metric from the current web pod. Check the
+   require a Prometheus build metric from the current web pod. When archiving
+   is enabled, the check also runs `web_server media probe` in that pod. It
+   needs one verified recording in the ledger. It checks B2 size and SHA-256
+   metadata and reads only bytes 0–3 for the Ogg signature, even when local
+   copies exist. It never requeues objects or changes retention. Check the
    primary site separately throughout. Keep secrets and recordings out of CI logs.
 3. Inspect logs and worker health. A queue backlog can make `/healthz` return
    503 while `/readyz` remains 200. A failed worker or unavailable database

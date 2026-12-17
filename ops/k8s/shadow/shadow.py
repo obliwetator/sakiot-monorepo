@@ -33,6 +33,10 @@ OPTIONAL = ("SAKIOT_MEDIA_LOCAL_RETENTION_DAYS", "SAKIOT_MEDIA_LOCAL_CACHE_MAX_B
             "SAKIOT_SERVER_TIMING_HEADER")
 
 
+def archive_enabled(env):
+    return env["SAKIOT_MEDIA_ARCHIVE_ENABLED"].strip().lower() in ("1", "true", "yes", "on")
+
+
 def settings(env, gateway):
     """Copy only staging web settings. Never source an env file as root."""
     url = urlsplit(env["DATABASE_URL"])
@@ -45,7 +49,7 @@ def settings(env, gateway):
         raise RuntimeError("systemd staging must be running with DB_MAX_CONNECTIONS=8")
     required = ["DEV_ACCOUNT_ID", "DEV_LOGIN_SECRET", "JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET",
                 "SAKIOT_MEDIA_ARCHIVE_ENABLED"]
-    if env["SAKIOT_MEDIA_ARCHIVE_ENABLED"].strip().lower() in ("1", "true", "yes", "on"):
+    if archive_enabled(env):
         required.extend(ARCHIVE)
     if not all(env.get(k) for k in required):
         raise RuntimeError("missing staging web settings")
@@ -133,6 +137,18 @@ def verify_metrics(release, pod):
                and float(row["value"][1]) == 1 for row in data["data"]["result"]):
         raise RuntimeError("no build metric for this pod yet, check collector routing and retry after two minutes")
     print("Prometheus sees the active shadow web release")
+
+
+def verify_archive(values, pod):
+    if not archive_enabled(values):
+        print("Archive disabled, skipping remote read")
+        return
+    # Keep SDK diagnostics, object keys and pod environment out of CI logs.
+    result = preview.run(["kubectl", "-n", NS, "exec", pod, "-c", "web", "--",
+                          "/usr/local/bin/web_server", "media", "probe"], sensitive=True)
+    if result != "archive HEAD and Ogg range verified":
+        raise RuntimeError("unexpected archive probe result")
+    print("Shadow verified B2 metadata and the four-byte Ogg header")
 
 
 def volume(node):
@@ -295,6 +311,7 @@ class Shadow(preview.WebStack):
             self.check_route(release)
             pod = self.kube("get", "pod", "-l", "app=web", "-o", "jsonpath={.items[0].metadata.name}")
             verify_metrics(release, pod)
+            verify_archive(values, pod)
             return
         if action != "deploy":
             raise ValueError("unknown shadow operation")

@@ -1,7 +1,7 @@
 use std::{error::Error, time::Duration};
 
 use futures_util::{StreamExt, stream};
-use sakiot_storage::{FileDigest, StorageErrorKind, hash_file};
+use sakiot_storage::{ByteRange, FileDigest, StorageErrorKind, hash_file};
 use sqlx::{Pool, Postgres, postgres::PgPoolOptions};
 
 use super::{MediaArchive, repository, worker};
@@ -17,6 +17,10 @@ pub async fn run_media_command(arguments: &[String]) -> CliResult<()> {
 
     match arguments {
         [command] if command == "status" => print_status(&pool).await?,
+        [command] if command == "probe" => {
+            tokio::time::timeout(Duration::from_secs(25), probe_archive(&pool)).await??;
+            output("archive HEAD and Ogg range verified");
+        }
         [command, flag] if command == "migrate" && flag == "--dry-run" => {
             print_dry_run(&pool).await?
         }
@@ -106,6 +110,49 @@ async fn require_archive() -> CliResult<MediaArchive> {
         return Err("media archive is disabled".into());
     }
     Ok(media)
+}
+
+/// Exercise the remote read path even when every recording is cached. Unlike
+/// verify and restore, this never reconciles jobs or changes local retention.
+async fn probe_archive(pool: &Pool<Postgres>) -> CliResult<()> {
+    let media = require_archive().await?;
+    let archive = media.archive().ok_or("media archive is disabled")?;
+    let (key, bytes, sha256): (String, i64, String) = sqlx::query_as(
+        "SELECT object_key, bytes, sha256 FROM media_objects
+          WHERE state = 'available' AND verified_at IS NOT NULL
+            AND audio_file_id IS NOT NULL AND bytes >= 4
+          ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or("no verified recording available for archive probe")?;
+    let total = u64::try_from(bytes)?;
+    let head = archive
+        .head(&key)
+        .await
+        .map_err(|_| "archive HEAD failed")?
+        .ok_or("archive object missing")?;
+    if head.bytes != total || head.sha256.as_deref() != Some(&sha256) {
+        return Err("archive HEAD disagrees with ledger".into());
+    }
+    // Request only the Ogg capture pattern. Reject an ignored range before
+    // reading the body, and never write the response to disk or stdout.
+    let range = ByteRange {
+        start: 0,
+        end: 3,
+        total,
+    };
+    let remote = archive
+        .get(&key, Some(range))
+        .await
+        .map_err(|_| "archive range failed")?;
+    if remote.head.bytes != 4 || remote.head.sha256 != head.sha256 {
+        return Err("archive range metadata mismatch".into());
+    }
+    if remote.body.collect().await?.into_bytes().as_ref() != b"OggS" {
+        return Err("invalid archived recording header".into());
+    }
+    Ok(())
 }
 
 async fn print_status(pool: &Pool<Postgres>) -> CliResult<()> {
@@ -314,7 +361,7 @@ fn parse_clip_ids(value: &str) -> CliResult<Vec<String>> {
 }
 
 fn usage() -> &'static str {
-    "usage: web_server media status | media migrate --dry-run | media migrate --wait | media verify | media restore --all | media restore --audio-file-ids <ids> | media restore --clip-ids <ids>"
+    "usage: web_server media status | media probe | media migrate --dry-run | media migrate --wait | media verify | media restore --all | media restore --audio-file-ids <ids> | media restore --clip-ids <ids>"
 }
 
 #[expect(clippy::print_stdout, reason = "operator CLI writes requested results")]

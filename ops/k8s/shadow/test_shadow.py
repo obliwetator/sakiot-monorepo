@@ -51,6 +51,20 @@ class Contracts(unittest.TestCase):
             "ports": [{"protocol": "TCP", "port": 4317}],
         }])
 
+    def test_archive_probe_is_pod_local_and_keeps_diagnostics_private(self):
+        with patch.object(preview, "run", return_value="archive HEAD and Ogg range verified") as run, \
+                patch("builtins.print"):
+            shadow.verify_archive(ENV, "web-new")
+            run.assert_not_called()
+            enabled = dict(ENV, SAKIOT_MEDIA_ARCHIVE_ENABLED="on")
+            shadow.verify_archive(enabled, "web-new")
+            run.assert_called_once_with(["kubectl", "-n", "staging-shadow", "exec", "web-new",
+                                         "-c", "web", "--", "/usr/local/bin/web_server", "media", "probe"],
+                                        sensitive=True)
+            run.return_value = ""
+            with self.assertRaises(RuntimeError):
+                shadow.verify_archive(enabled, "web-new")
+
     def test_metrics_must_belong_to_the_current_pod(self):
         result = dict(data=dict(result=[dict(metric=dict(service_instance_id="web-old:8902:1"),
                                             value=[1, "1"])]))
