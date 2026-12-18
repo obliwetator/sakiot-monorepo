@@ -1,0 +1,56 @@
+# The browser server talks to the exact lease owner, including a terminating
+# pod. No bot Service or public gRPC listener.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: jam-client}
+spec:
+  podSelector: {matchLabels: {app: web}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: bot}}}]
+      ports: [{protocol: TCP, port: 50051}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: jam-server}
+spec:
+  podSelector: {matchLabels: {app: bot}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: web}}}]
+      ports: [{protocol: TCP, port: 50051}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: discord-and-archive}
+spec:
+  podSelector:
+    matchExpressions: [{key: app, operator: In, values: [web, bot]}]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10, 224.0.0.0/4]
+      ports: [{protocol: TCP, port: 443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: discord-voice}
+spec:
+  podSelector: {matchLabels: {app: bot}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10, 224.0.0.0/4]
+      ports: [{protocol: UDP, port: 1024, endPort: 65535}]

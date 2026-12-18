@@ -8,6 +8,7 @@ trap 'rm -rf "${temporary}"' EXIT
 mkdir -p "${temporary}/ops/ssh"
 cp "${test_dir}/../ssh/forced-command" "${temporary}/ops/ssh/forced-command"
 sed -i "s|/etc/sakiot/staging-shadow.lock|${temporary}/shadow.lock|g" "${temporary}/ops/ssh/forced-command"
+sed -i "s|/etc/sakiot/staging-k3s.active|${temporary}/staging.active|g" "${temporary}/ops/ssh/forced-command"
 cat >"${temporary}/ops/deploy" <<'EOF'
 #!/usr/bin/env bash
 printf '%s|%s\n' "${SAKIOT_GITHUB_TOKEN_STDIN:-0}" "$*"
@@ -218,3 +219,25 @@ done
 actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-ci $sha prepare v1.2.3" \
     "${temporary}/ops/ssh/forced-command")"
 [[ "$actual" == $'parked\n'"1|stage-ci $sha --prepare-production v1.2.3" ]]
+
+mkdir -p "${temporary}/ops/k8s/staging"
+cp "${temporary}/ops/preview-slot.sh" "${temporary}/ops/k8s/staging/staging.py"
+touch "${temporary}/staging.active"
+for action in cutover deploy verify rollback fallback; do
+  actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-k3s-${action}" \
+    "${temporary}/ops/ssh/forced-command")"
+  [[ "$actual" == "$action" ]]
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-k3s-${action}" \
+      "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
+    exit 1
+  fi
+done
+for command in "staging-k3s-deploy extra" "staging-k3s-cutover; id" "staging-shadow-deploy" \
+    "staging $sha" "staging-ci $sha" "staging-ci $sha prepare v1.2.3"; do
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="$command" \
+      "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
+    echo "unexpected staging command accepted during ownership transfer" >&2
+    exit 1
+  fi
+done
+[[ $(SSH_ORIGINAL_COMMAND="release-ci v1.2.3 $sha" "${temporary}/ops/ssh/forced-command") == "1|release-ci v1.2.3 $sha" ]]

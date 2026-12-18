@@ -82,9 +82,24 @@ lock_staging() {
   flock -x 9
 }
 
+require_systemd() {
+  [[ ! -e /etc/sakiot/staging-k3s.active ]] || {
+    echo "k3s owns staging, legacy deploys and shadow operations are frozen" >&2
+    exit 126
+  }
+}
+
+if [[ "${original}" =~ ^staging-k3s-(cutover|deploy|verify|rollback|fallback)$ ]]; then
+  action="${BASH_REMATCH[1]}"
+  lock_staging
+  sudo -n "${script_dir}/k8s/staging/staging.py" "${action}"
+  exit 0
+fi
+
 if [[ "${original}" =~ ^staging-shadow-(deploy|check|park)$ ]]; then
   action="${BASH_REMATCH[1]}"
   lock_staging
+  require_systemd
   sudo -n "${script_dir}/k8s/shadow/shadow.py" "${action}"
   exit 0
 fi
@@ -92,8 +107,10 @@ fi
 before_staging() {
   if [[ -f /etc/sakiot/staging-shadow.lock ]]; then
     lock_staging
+    require_systemd
     sudo -n "${script_dir}/k8s/shadow/shadow.py" before-primary </dev/null
   fi
+  require_systemd
 }
 
 if [[ "${original}" =~ ^staging\ ([0-9a-f]{40})$ ]]; then

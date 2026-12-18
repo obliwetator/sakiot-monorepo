@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../preview/base
+  - network.yaml
+patches:
+  - target: {kind: PersistentVolumeClaim}
+    patch: |-
+      - {op: replace, path: /spec/storageClassName, value: ""}
+  - target: {kind: PersistentVolumeClaim, name: media}
+    patch: |-
+      - {op: add, path: /spec/volumeName, value: sakiot-primary-staging-media}
+  - target: {kind: PersistentVolumeClaim, name: bundles}
+    patch: |-
+      - {op: add, path: /spec/volumeName, value: sakiot-primary-staging-bundles}
+  - target: {kind: ResourceQuota, name: budget}
+    patch: |-
+      - {op: replace, path: /spec/hard/pods, value: "12"}
+      - {op: replace, path: /spec/hard/requests.cpu, value: "2"}
+      - {op: remove, path: /spec/hard/limits.cpu}
+      - {op: replace, path: /spec/hard/limits.memory, value: 6Gi}
+  - target: {kind: LimitRange, name: defaults}
+    patch: |-
+      - {op: remove, path: /spec/limits/0/default/cpu}
+      - {op: replace, path: /spec/limits/0/max, value: {memory: "1024Mi"}}
+  - target: {kind: Service, name: web}
+    patch: |-
+      - {op: replace, path: /spec/ports/0/targetPort, value: 8901}

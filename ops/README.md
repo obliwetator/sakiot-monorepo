@@ -6,11 +6,15 @@ instance with its own user, database, data, units and host name. The `sakiot`
 user deploys all of them and runs production.
 
 The [CI image workflow](images/README.md) builds and verifies k3s candidates
-in parallel. It leaves all running environments and release gates in place.
+in parallel. The [Phase 5 staging runbook](k8s/staging/README.md) covers
+the opt-in cutover, temporary production release path, rollback and recovery.
+The systemd instructions below apply until the staging cutover and again
+after fallback. The repository variable `STAGING_RUNTIME` defaults to `systemd`.
 
 The [Phase 4 staging rehearsal](k8s/shadow/README.md) runs a second web
 and frontend on demand with the staging database and media. The staging
-engine remains the only migration owner. Automatic branch previews use the
+engine remains the only migration owner during rehearsal. Park the shadow
+before switching ownership. Automatic branch previews use the
 [k3s preview workflow](k8s/preview/README.md). The preview column below
 describes the legacy fallback.
 

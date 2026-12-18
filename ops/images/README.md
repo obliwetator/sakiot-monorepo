@@ -3,7 +3,8 @@
 [Build image candidates](../../.github/workflows/images.yml) runs independently on
 `main`. It publishes a pair of **tested image sets** to GHCR. The existing
 staging, preview, release, rollback and tagging workflows keep control of every
-live deployment. Disabling this workflow pauses the experiment. It has no VPS
+live deployment. The [Phase 5 staging path](../k8s/staging/README.md) requires
+this workflow to succeed on the exact push to main. The build has no VPS
 credentials or Kubernetes access.
 
 ## What gets built

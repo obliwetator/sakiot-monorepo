@@ -1,0 +1,251 @@
+"""Offline staging gates. No external commands, cluster or credentials."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+import staging as st
+from staging import manifest
+
+SHA = "a"*40
+LEDGER = {"00000000000000": "c"*96}
+RELEASE = dict(sha=SHA, build="123", templates=manifest.templates(), version="1.2.3", migrations=LEDGER,
+               images={name: "sha256:" + str(i)*64 for i, name in enumerate(manifest.COMPONENTS)},
+               revisions={name: "b"*40 for name in manifest.COMPONENTS})
+CONFIG = {key: key+"-1" for key in ("bot", "web", "migrate")}
+ENV = dict(DATABASE_URL="postgres://sakiot_staging:pass@localhost/sakiot_staging",
+           PORT="8901", SAKIOT_DATA_DIR=str(st.MEDIA), DB_MAX_CONNECTIONS="8",
+           DISCORD_CLIENT_ID="123", DISCORD_CLIENT_SECRET="client", DEV_LOGIN_SECRET="dev",
+           DEV_ACCOUNT_ID="9", JWT_ACCESS_SECRET="access", JWT_REFRESH_SECRET="refresh",
+           CORS_ALLOWED_ORIGIN="https://" + st.HOST, OAUTH_ALLOWED_OPENER_ORIGINS="https://" + st.HOST,
+           DISCORD_REDIRECT_URI="https://" + st.HOST + "/api/discord_login", SAKIOT_MEDIA_ARCHIVE_ENABLED="0",
+           FBI_AGENT_REGISTRY_SECRET="registry", DISCORD_TOKEN_RELEASE="bot", APPLICATION_ID_RELEASE="123",
+           BACKUP_DATABASE_URL="not-for-pods")
+
+
+def stack():
+    result = st.Staging()
+    result.uid, result.gid, result.collector, result.config_revision = 123, 222, "172.18.0.3", ""
+    return result
+
+
+class Contracts(unittest.TestCase):
+    def test_verified_variants_only(self):
+        catalog = dict(format=1, environments={})
+        for env in ("staging", "production"):
+            stage = dict(revision=SHA, version="1.2.3", schema_head="00000000000000_base.sql",
+                         migrations={"00000000000000_base.sql": "c"*96}, components={})
+            for name in manifest.COMPONENTS:
+                stage["components"][name] = dict(repository=st.shadow.REGISTRY+name,
+                    variant=manifest.catalog.variant(name, env), revision="b"*40, digest=RELEASE["images"][name])
+            catalog["environments"][env] = stage
+        self.assertEqual(manifest.select(catalog, SHA, "123"), RELEASE)
+        with self.assertRaises(ValueError):
+            manifest.select(catalog, "d"*40, "123")
+        catalog["environments"]["staging"]["components"]["bot"]["variant"] = "bot-production"
+        with self.assertRaises(ValueError):
+            manifest.select(catalog, SHA, "123")
+        for bad in (dict(RELEASE, templates="stale"), dict(RELEASE, extra=True),
+                    dict(RELEASE, images=dict(RELEASE["images"], bot="latest"))):
+            with self.assertRaises(ValueError):
+                manifest.validate(bad)
+
+    def test_settings_and_configuration_roll_only_consumers(self):
+        env = st.split_settings(ENV)
+        self.assertEqual(set(env["migrate"]), {"DATABASE_URL"})
+        self.assertNotIn("not-for-pods", json.dumps(env))
+        self.assertNotIn("DISCORD_TOKEN_RELEASE", env["web"])
+        self.assertNotIn("JWT_ACCESS_SECRET", env["bot"])
+        optional = dict(ENV)
+        optional.pop("OAUTH_ALLOWED_OPENER_ORIGINS")
+        self.assertNotIn("OAUTH_ALLOWED_OPENER_ORIGINS", st.split_settings(optional)["web"])
+        with self.assertRaises(RuntimeError):
+            st.split_settings(dict(ENV, DATABASE_URL=ENV["DATABASE_URL"].replace("staging", "prod")))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(st, "STATE", Path(tmp)):
+            (st.STATE / "config-key").write_bytes(b"a"*32)
+            obj = stack()
+            obj.kube = Mock()
+            cfg = obj.configs(env)
+            changed = obj.configs(st.split_settings(dict(ENV, JWT_ACCESS_SECRET="new")))
+            self.assertEqual([k for k in cfg if cfg[k] != changed[k]], ["web"])
+            self.assertTrue(all(c.kwargs["obj"]["immutable"] for c in obj.kube.call_args_list))
+
+    def test_no_restarts_on_metadata_changes(self):
+        obj = stack()
+        rel = dict(RELEASE, config=CONFIG)
+        for name in ("bot", "web", "frontend"):
+            before = obj.deployment(name, rel)
+            after = obj.deployment(name, dict(rel, sha="c"*40, version="2.0.0"))
+            self.assertEqual(before, after)
+            pod = before["spec"]["template"]["spec"]
+            self.assertFalse(pod["automountServiceAccountToken"])
+            self.assertNotIn("hostPath", json.dumps(pod))
+            self.assertNotIn("sakiot-preview", json.dumps(pod))
+            if name != "frontend":
+                self.assertNotIn("fsGroup", pod["securityContext"])
+                self.assertEqual(pod["securityContext"]["runAsUser"], 123)
+        bot = obj.deployment("bot", rel)["spec"]
+        self.assertEqual(bot["strategy"]["rollingUpdate"], dict(maxUnavailable=0, maxSurge=1))
+        self.assertEqual(bot["minReadySeconds"], 10)
+        self.assertEqual(bot["progressDeadlineSeconds"], 600)
+        self.assertEqual(bot["template"]["spec"]["terminationGracePeriodSeconds"], 86400)
+        c = bot["template"]["spec"]["containers"][0]
+        self.assertEqual(c["readinessProbe"]["grpc"]["port"], 50051)
+        self.assertNotIn("livenessProbe", c)
+        self.assertNotIn("cpu", c["resources"]["limits"])
+        env = {e["name"]: e.get("value") for e in c["env"]}
+        self.assertEqual(env["BOT_RUNTIME"], "k3s")
+        self.assertEqual(env["DRAIN_TIMEOUT_SECONDS"], "84600")
+        self.assertEqual({k for k in env if env[k] is None}, {"POD_NAME", "POD_UID", "POD_IP"})
+        self.assertEqual(obj.deployment("web", rel)["spec"]["strategy"]["type"], "Recreate")
+        job = obj.job("migrate", rel, "abc")["spec"]["template"]["spec"]
+        self.assertNotIn("initContainers", job)
+        self.assertNotIn("seed", json.dumps(job))
+        self.assertEqual(job["containers"][0]["image"], obj.image(rel, "migrate"))
+
+    def test_capacity_and_migrations(self):
+        self.assertEqual(st.budget(4), (77, 36))
+        self.assertEqual(st.budget(1, True), (74, 33))
+        with self.assertRaises(RuntimeError):
+            st.budget(5)
+        extra = dict(LEDGER, **{"20260101000000": "d"*96})
+        self.assertTrue(st.migration_needed(LEDGER, extra))
+        self.assertFalse(st.migration_needed(extra, extra))
+        for old in (extra, {}, {"00000000000000": "x"*96}):
+            with self.assertRaises(RuntimeError):
+                st.migration_needed(old, LEDGER)
+        with patch.object(st, "query", return_value="f"), self.assertRaises(RuntimeError):
+            st.quiet()
+
+    def test_drainer_or_stale_database_never_satisfies_gate(self):
+        obj = stack()
+        rel = dict(RELEASE, config=CONFIG)
+        dep = obj.deployment("bot", rel)
+        dep["metadata"]["generation"] = 2
+        dep["status"] = dict(observedGeneration=2, updatedReplicas=1, availableReplicas=1, replicas=1)
+        obj.app = Mock(return_value=json.dumps(dep))
+        pod = copy.deepcopy(dep["spec"]["template"])
+        pod["metadata"].update(name="bot-new", uid="a"*36)
+        pod["status"] = dict(podIP="10.42.0.1", containerStatuses=[dict(ready=True, imageID=rel["images"]["bot"])])
+        old = copy.deepcopy(pod)
+        old["metadata"]["deletionTimestamp"] = "now"
+        obj.pods = Mock(return_value=[old])
+        with patch.object(st, "query", return_value="f") as db:
+            self.assertFalse(obj.bot_ready(rel))
+            db.assert_not_called()
+            obj.pods.return_value.append(pod)
+            self.assertFalse(obj.bot_ready(rel))
+            self.assertIn("10.42.0.1:50051", db.call_args.args[0])
+            db.return_value = "t"
+            self.assertTrue(obj.bot_ready(rel))
+
+    def test_cutover_order_and_quiet_recheck(self):
+        obj = stack()
+        events = []
+        obj.apply_component = lambda name, rel: events.append(name+("-standby" if obj.standby else ""))
+        obj.task = lambda name, *_: events.append(name)
+        obj.migrate = lambda *_: events.append("ledger")
+        obj.verify_all = lambda *_: events.append("verified")
+        obj.bot_ready = Mock(return_value=True)
+        with (patch.object(st, "RUN", side_effect=lambda args: events.append(args[-1])),
+              patch.object(st, "quiet", side_effect=lambda: events.append("quiet")),
+              patch.object(st, "admit"), patch.object(st, "legacy_unit", return_value="old-bot"),
+              patch.object(st, "switch", side_effect=lambda _: events.append("route")),
+              patch.object(st.preview.WebStack, "check_route")):
+            obj.rollout_primary(RELEASE, "abc", True)
+        self.assertEqual(events, ["stage", "ledger", "frontend", "bot", "quiet", "old-bot", "quiet",
+                                  "web-standby", "quiet", "route", st.WEB, "web", "verified", "commit"])
+
+    def test_failed_deploy_leaves_only_pending_and_rollback_restores_verified(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(st, "STATE", Path(tmp)),
+              patch.object(st, "MARKER", Path(tmp)/"active"), patch.object(st, "SITE", Path(tmp)/"site"),
+              patch.object(st, "admit"), patch.object(st, "configuration", return_value=ENV),
+              patch.object(st, "units", return_value=[]), patch.object(st, "ledger", return_value=LEDGER)):
+            st.SITE.symlink_to(st.ROUTE)
+            st.MARKER.touch()
+            obj = Mock()
+            obj.pods.return_value = []
+            obj.kube.return_value = '{"items":[]}'
+            obj.configs.return_value = CONFIG
+            original = st.render_record(RELEASE, CONFIG, None)
+            st.preview.save(st.STATE/"pending", original)
+            key = st.promote(original)
+            obj.rollout_primary.side_effect = RuntimeError("rollout failed")
+            new = dict(RELEASE, sha="d"*40)
+            with self.assertRaises(RuntimeError):
+                st.operate(obj, "deploy", new)
+            self.assertEqual(st.read("verified"), key)
+            self.assertEqual(st.read("pending")["release"], new)
+            with self.assertRaises(RuntimeError):
+                st.operate(obj, "deploy", dict(new, sha="e"*40))
+            obj.rollout_primary.side_effect = None
+            self.assertEqual(st.operate(obj, "rollback"), original)
+            self.assertIsNone(st.read("pending"))
+            self.assertEqual(st.read("verified"), key)
+
+    def test_renderer_upgrade_does_not_erase_history_or_authorize_incompatible_replay(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(st, "STATE", Path(tmp)):
+            old = dict(RELEASE, templates="f"*64)
+            record = st.render_record(old, CONFIG, None)
+            st.preview.save(st.STATE / "pending", record)
+            key = st.promote(record)
+            self.assertEqual(st.receipt(key), record)
+            with self.assertRaises(ValueError):
+                manifest.validate(st.receipt(key)["release"])
+            st.preview.save(st.STATE / key, dict(record, config={}))
+            with self.assertRaises(RuntimeError):
+                st.receipt(key)
+
+    def test_backup_precedes_append_and_failure_stops_job(self):
+        obj = stack()
+        obj.task = Mock()
+        old = LEDGER
+        new = dict(old, **{"20260101000000": "d"*96})
+        with (patch.object(st, "configuration", return_value={}),
+              patch.object(st, "RUN", side_effect=RuntimeError("failed")) as run,
+              patch.object(st, "ledger", return_value=old), self.assertRaises(RuntimeError)):
+            obj.migrate(dict(RELEASE, migrations=new), "test")
+        self.assertEqual(run.call_args.args[0][-1], "pre-migrate")
+        obj.task.assert_not_called()
+        with (patch.object(st, "configuration", return_value={"SAKIOT_SKIP_DB_BACKUP": "1"}),
+              patch.object(st, "ledger", side_effect=[old, old]), self.assertRaises(RuntimeError)):
+            obj.migrate(dict(RELEASE, migrations=new), "test")
+        obj.task.assert_called_once()
+
+    def test_fallback_requires_compatible_release_and_verified_route_before_unlock(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(st, "STATE", Path(tmp)),
+              patch.object(st, "DEPLOY", Path(tmp)), patch.object(st, "MARKER", Path(tmp)/"active"),
+              patch.object(st, "LEGACY", Path(tmp)/"vhost"), patch.object(st, "admit"),
+              patch.object(st, "ledger") as ledger, patch.object(st, "RUN") as run,
+              patch.object(st, "query", return_value="t"), patch.object(st, "switch") as switch,
+              patch.object(st, "legacy_web_ready", return_value=True),
+              patch.object(st.preview.WebStack, "check_route") as edge):
+            obj = stack()
+            obj.owned = Mock(return_value=True)
+            obj.pods = Mock(return_value=[])
+            obj.kube = Mock(return_value='{"items":[]}')
+            st.MARKER.touch()
+            st.LEGACY.write_text("legacy vhost")
+            unit = "sakiot-staging-fbi-agent@staging-abc.service"
+            (st.DEPLOY/"current-bot.unit").write_text(unit)
+            (st.DEPLOY/"current.sha").write_text(SHA)
+            (st.DEPLOY/"current-bot.grpc").write_text("127.0.0.1:1234")
+            info = dict(migrations=LEDGER, unit=unit, sha=SHA, frontend=SHA, grpc="127.0.0.1:1234",
+                        nginx=st.hashlib.sha256(st.LEGACY.read_bytes()).hexdigest())
+            st.preview.save(st.STATE/"legacy", info)
+            ledger.return_value = {}
+            with self.assertRaises(RuntimeError):
+                st.operate(obj, "fallback")
+            run.assert_not_called()
+            ledger.return_value = LEDGER
+            edge.side_effect = RuntimeError("broken route")
+            with self.assertRaises(RuntimeError):
+                st.operate(obj, "fallback")
+            self.assertTrue(st.MARKER.exists())
+            edge.side_effect = None
+            st.operate(obj, "fallback")
+            self.assertFalse(st.MARKER.exists())
+            switch.assert_called_with(st.LEGACY)
+            self.assertIn("bot", obj.kube.call_args.args)

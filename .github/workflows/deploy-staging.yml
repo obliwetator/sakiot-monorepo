@@ -21,8 +21,7 @@ concurrency:
 
 jobs:
   # Suites affected since the last commit a successful staging run verified.
-  # A version bump is promoted to production without another CI pass, so it
-  # runs every suite.
+  # A version bump always runs every suite before tagging.
   test:
     needs: release-candidate
     permissions:
@@ -37,10 +36,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      runtime: ${{ steps.runtime.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+
+      - name: Freeze staging mode for this run
+        id: runtime
+        env:
+          MODE: ${{ vars.STAGING_RUNTIME || 'systemd' }}
+        run: |
+          case "$MODE" in
+            k3s|systemd) echo "mode=$MODE" >>"$GITHUB_OUTPUT" ;;
+            *) echo "Staging is paused or STAGING_RUNTIME is invalid"; exit 1 ;;
+          esac
 
       - name: Detect version bump
         id: version
@@ -64,10 +74,39 @@ jobs:
           fi
           echo "tag=${tag}" >>"${GITHUB_OUTPUT}"
 
-  deploy:
+  deploy-cluster:
     needs:
       - test
       - release-candidate
+    if: needs.release-candidate.outputs.runtime == 'k3s'
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    outputs:
+      verified_sha: ${{ steps.cluster.outputs.verified_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Deploy and verify all four staging components
+        id: cluster
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: deploy
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash ops/k8s/staging/actions.sh
+
+  # Keep package write access off the fetch token forwarded to the host.
+  deploy:
+    needs: [test, release-candidate]
+    if: needs.release-candidate.outputs.runtime == 'systemd'
     runs-on: ubuntu-latest
     environment: staging
     steps:
@@ -123,9 +162,16 @@ jobs:
   auto-tag:
     needs:
       - deploy
+      - deploy-cluster
       - release-candidate
       - advisories
-    if: needs.release-candidate.outputs.tag != ''
+    if: >-
+      !cancelled() && needs.release-candidate.outputs.tag != '' &&
+      needs.advisories.result == 'success' &&
+      ((needs.release-candidate.outputs.runtime == 'k3s' &&
+        needs.deploy-cluster.result == 'success' && needs.deploy.result == 'skipped') ||
+       (needs.release-candidate.outputs.runtime == 'systemd' &&
+        needs.deploy.result == 'success' && needs.deploy-cluster.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,6 +184,8 @@ jobs:
       - name: Tag verified staging release
         env:
           RELEASE_TAG: ${{ needs.release-candidate.outputs.tag }}
+          RUNTIME: ${{ needs.release-candidate.outputs.runtime }}
+          VERIFIED_SHA: ${{ needs.deploy-cluster.outputs.verified_sha }}
           STAGING_VERSION_URL: https://staging.patrykstyla.com/version.json
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -146,22 +194,31 @@ jobs:
           git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null \
             && { echo "error: tag ${RELEASE_TAG} already exists"; exit 1; }
 
-          sha=""
-          for _ in $(seq 1 30); do
-            sha="$(curl -fsS --connect-timeout 5 --max-time 10 "${STAGING_VERSION_URL}" \
-              | jq -r '.commitSha // empty' || true)"
-            [[ "${sha}" == "${GITHUB_SHA}" ]] && break
-            sleep 10
-          done
-          [[ "${sha}" == "${GITHUB_SHA}" ]] \
-            || { echo "error: staging is on '${sha}', expected ${GITHUB_SHA}"; exit 1; }
-
+          if [[ "$RUNTIME" == k3s ]]; then
+            [[ "$VERIFIED_SHA" == "$GITHUB_SHA" ]]
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+            # During Phase 5 the production engine still builds a validated
+            # tag on the host and the release workflow repeats full CI.
+            promoted=false
+          else
+            [[ "$RUNTIME" == systemd ]]
+            promoted=true
+            sha=""
+            for _ in $(seq 1 30); do
+              sha="$(curl -fsS --connect-timeout 5 --max-time 10 "${STAGING_VERSION_URL}" \
+                | jq -r '.commitSha // empty' || true)"
+              [[ "${sha}" == "${GITHUB_SHA}" ]] && break
+              sleep 10
+            done
+            [[ "${sha}" == "${GITHUB_SHA}" ]] \
+              || { echo "error: staging is on '${sha}', expected ${GITHUB_SHA}"; exit 1; }
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "${RELEASE_TAG}" -m "${RELEASE_TAG}"
           git push origin "refs/tags/${RELEASE_TAG}"
           gh workflow run deploy-release.yml \
             --ref "${RELEASE_TAG}" \
-            -f promoted=true \
+            -f "promoted=$promoted" \
             -R "${GITHUB_REPOSITORY}"
-          echo "pushed ${RELEASE_TAG} and dispatched promoted production deploy"
+          echo "pushed ${RELEASE_TAG} and dispatched production deploy (promoted=$promoted)"

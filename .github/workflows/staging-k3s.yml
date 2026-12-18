@@ -1,0 +1,42 @@
+name: Staging k3s operations
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Pause automatic staging before changing migration owner or rolling back
+        required: true
+        type: choice
+        options: [verify, cutover, rollback, fallback]
+
+concurrency:
+  group: staging-deployment
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
+jobs:
+  operate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: staging
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Operate staging through the installed entry point
+        env:
+          MODE: ${{ vars.STAGING_RUNTIME }}
+          OPERATION: ${{ inputs.operation }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$OPERATION" == verify || "$MODE" == paused ]]
+          bash ops/k8s/staging/actions.sh
