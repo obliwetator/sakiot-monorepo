@@ -27,7 +27,7 @@ impl FbiAgentGrpc {
 pub(crate) enum GrpcServerError {
     #[error("invalid gRPC address")]
     InvalidAddress(#[source] AddrParseError),
-    #[error("FBI_AGENT_REGISTRY_SECRET is required: release builds refuse unauthenticated gRPC")]
+    #[error("FBI_AGENT_REGISTRY_SECRET is required: the agent refuses unauthenticated gRPC")]
     MissingSecret,
     #[error("failed to bind gRPC listener")]
     Bind(#[source] std::io::Error),
@@ -43,8 +43,7 @@ pub(crate) fn spawn_server(
         let addr: SocketAddr = crate::config::grpc_addr()
             .parse()
             .map_err(GrpcServerError::InvalidAddress)?;
-        let auth =
-            auth::RequireSecret::resolve(crate::config::internal_secret(), cfg!(debug_assertions))?;
+        let auth = auth::RequireSecret::resolve(crate::config::internal_secret())?;
 
         let listener = tokio::net::TcpListener::bind(addr)
             .await
@@ -158,7 +157,7 @@ mod tests {
             projections,
         );
         let (shutdown, rx) = watch::channel(false);
-        let auth = auth::RequireSecret::resolve(Some("fixture".into()), false)?;
+        let auth = auth::RequireSecret::resolve(Some("fixture".into()))?;
         let task = tokio::spawn(serve(custom, listener, auth, rx));
         let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))?
             .connect()

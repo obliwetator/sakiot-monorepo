@@ -27,18 +27,7 @@ pub fn discord_config() -> Result<DiscordConfig, Box<dyn Error + Send + Sync>> {
 }
 
 pub fn grpc_addr() -> String {
-    if let Ok(addr) = env::var("GRPC_ADDR") {
-        return addr;
-    }
-
-    #[cfg(debug_assertions)]
-    {
-        "[::1]:50053".to_string()
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        "[::1]:50052".to_string()
-    }
+    env::var("GRPC_ADDR").unwrap_or_else(|_| "[::1]:50052".to_string())
 }
 
 /// The secret every gRPC caller must present (see `grpc::auth`); `None` when
@@ -76,9 +65,6 @@ pub(crate) fn dial_addr_from_bind(bind: &str) -> Option<String> {
     Some(SocketAddr::new(loopback, addr.port()).to_string())
 }
 
-#[cfg(debug_assertions)]
-pub const SERVICE_NAME: &str = "fbi-agent-debug";
-#[cfg(not(debug_assertions))]
 pub const SERVICE_NAME: &str = "fbi-agent";
 
 #[cfg(test)]

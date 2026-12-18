@@ -18,41 +18,28 @@ use super::GrpcServerError;
 
 #[derive(Clone)]
 pub(super) struct RequireSecret {
-    expected: Option<Arc<str>>,
+    expected: Arc<str>,
 }
 
 impl RequireSecret {
-    /// Deployed agents are release builds and refuse to serve without a
-    /// secret. A debug build may run open for local development.
-    pub(super) fn resolve(
-        configured: Option<String>,
-        allow_open: bool,
-    ) -> Result<Self, GrpcServerError> {
-        match configured {
-            Some(secret) => Ok(Self {
-                expected: Some(secret.into()),
-            }),
-            None if allow_open => {
-                warn!(
-                    "FBI_AGENT_REGISTRY_SECRET is unset; the gRPC server accepts unauthenticated calls"
-                );
-                Ok(Self { expected: None })
-            }
-            None => Err(GrpcServerError::MissingSecret),
-        }
+    /// Every build refuses to serve without a secret; `cargo dev` generates
+    /// one for local development.
+    pub(super) fn resolve(configured: Option<String>) -> Result<Self, GrpcServerError> {
+        let secret = configured.ok_or(GrpcServerError::MissingSecret)?;
+        Ok(Self {
+            expected: secret.into(),
+        })
     }
 }
 
 impl Interceptor for RequireSecret {
     fn call(&mut self, request: Request<()>) -> Result<Request<()>, Status> {
-        let Some(expected) = &self.expected else {
-            return Ok(request);
-        };
+        let expected = self.expected.as_bytes();
         let presented = request
             .metadata()
             .get(INTERNAL_SECRET_HEADER)
             .map(|value| value.as_bytes());
-        if presented.is_some_and(|actual| bool::from(actual.ct_eq(expected.as_bytes()))) {
+        if presented.is_some_and(|actual| bool::from(actual.ct_eq(expected))) {
             Ok(request)
         } else {
             warn!("rejected a gRPC call without a valid internal secret");
@@ -84,7 +71,7 @@ mod tests {
     }
 
     fn requiring(secret: &str) -> RequireSecret {
-        RequireSecret::resolve(Some(secret.into()), false).unwrap()
+        RequireSecret::resolve(Some(secret.into())).unwrap()
     }
 
     #[test]
@@ -99,14 +86,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_secret_is_fatal_unless_open_access_is_allowed() {
+    fn a_missing_secret_is_fatal() {
         assert!(matches!(
-            RequireSecret::resolve(None, false),
+            RequireSecret::resolve(None),
             Err(GrpcServerError::MissingSecret)
         ));
-
-        let mut open = RequireSecret::resolve(None, true).unwrap();
-        assert!(open.call(with_secret(None)).is_ok());
     }
 
     struct StubAdmin;

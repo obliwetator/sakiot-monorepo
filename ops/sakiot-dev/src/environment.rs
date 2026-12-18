@@ -22,6 +22,7 @@ pub fn ensure_local_environment(root: &Path, config: &Config) -> Result<()> {
         let access_secret = secure_hex(32)?;
         let refresh_secret = secure_hex(32)?;
         let dev_secret = secure_hex(16)?;
+        let registry_secret = secure_hex(32)?;
         let data_dir = root.join("data");
         let rendered = render_env(
             &template,
@@ -36,6 +37,7 @@ pub fn ensure_local_environment(root: &Path, config: &Config) -> Result<()> {
                 ("JWT_REFRESH_SECRET", refresh_secret),
                 ("DEV_ACCOUNT_ID", config.dev_account_id.to_string()),
                 ("DEV_LOGIN_SECRET", dev_secret),
+                ("FBI_AGENT_REGISTRY_SECRET", registry_secret),
                 ("PORT", port.to_string()),
             ],
             port,

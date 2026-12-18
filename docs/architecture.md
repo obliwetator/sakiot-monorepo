@@ -202,8 +202,8 @@ Every call presents the environment's `FBI_AGENT_REGISTRY_SECRET` in the
 `x-fbi-agent-registry-secret` metadata (`sakiot_proto::INTERNAL_SECRET_HEADER`),
 which the agent checks in constant time before either service runs
 (`fbi-agent/src/grpc/auth.rs`). All environments bind their agents to the same
-host's loopback, so reaching the port proves nothing. A release build of the
-agent refuses to start without the secret; a debug build runs open for local
+host's loopback, so reaching the port proves nothing. The agent refuses to
+start without the secret, in every build; `cargo dev` generates one for local
 development.
 
 `web-server` picks the agent to call per guild from PostgreSQL
