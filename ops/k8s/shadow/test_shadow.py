@@ -17,7 +17,8 @@ RELEASE = dict(sha=SHA, images={k: "sha256:" + str(i) * 64 for i, k in enumerate
 ENV = dict(DATABASE_URL="postgres://sakiot_staging:pass@localhost/sakiot_staging", PORT="8901",
            SAKIOT_DATA_DIR=str(shadow.MEDIA), DB_MAX_CONNECTIONS="8", DEV_ACCOUNT_ID="1",
            DEV_LOGIN_SECRET="test", JWT_ACCESS_SECRET="access", JWT_REFRESH_SECRET="refresh",
-           SAKIOT_MEDIA_ARCHIVE_ENABLED="0", DISCORD_TOKEN_RELEASE="secret", BACKUP_DATABASE_URL="secret",
+           SAKIOT_MEDIA_ARCHIVE_ENABLED="0", DISCORD_TOKEN="secret", DISCORD_TOKEN_RELEASE="secret",
+           BACKUP_DATABASE_URL="secret",
            FBI_AGENT_REGISTRY_SECRET="secret", SAKIOT_MEDIA_S3_ACCESS_KEY_ID="secret")
 
 

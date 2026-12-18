@@ -129,7 +129,7 @@ def exercise(tmp, release):
         JWT_ACCESS_SECRET="access", JWT_REFRESH_SECRET="refresh", DEV_LOGIN_SECRET="test", DEV_ACCOUNT_ID="9",
         CORS_ALLOWED_ORIGIN="https://" + st.HOST, DISCORD_REDIRECT_URI="https://" + st.HOST + "/api/discord_login",
         OAUTH_ALLOWED_OPENER_ORIGINS="https://" + st.HOST, DISCORD_CLIENT_ID="0", DISCORD_CLIENT_SECRET="unused",
-        DISCORD_TOKEN_RELEASE="unused", APPLICATION_ID_RELEASE="1", FBI_AGENT_REGISTRY_SECRET="local")
+        DISCORD_TOKEN="unused", APPLICATION_ID="1", FBI_AGENT_REGISTRY_SECRET="local")
     print("Pulling verified components into isolated k3s")
     for ref in (stack.image(release, n) for n in ("migrate", "web", "frontend")):
         docker("exec", NAME, "ctr", "images", "pull", ref)

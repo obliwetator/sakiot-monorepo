@@ -118,8 +118,11 @@ def split_settings(env):
     if (web["CORS_ALLOWED_ORIGIN"].rstrip("/") != "https://" + HOST
             or web["DISCORD_REDIRECT_URI"] != "https://" + HOST + "/api/discord_login"):
         raise ValueError("unexpected staging origins")
-    bot = {k: env[k] for k in ("DISCORD_TOKEN_RELEASE", "APPLICATION_ID_RELEASE",
+    bot = {k: env[k] for k in ("DISCORD_TOKEN", "APPLICATION_ID",
                                "FBI_AGENT_REGISTRY_SECRET", "CORS_ALLOWED_ORIGIN")}
+    # Bot images up to 1.17.x read the profile-named pair. Keep it until the
+    # rollback floor passes them.
+    bot.update(DISCORD_TOKEN_RELEASE=bot["DISCORD_TOKEN"], APPLICATION_ID_RELEASE=bot["APPLICATION_ID"])
     bot.update(DATABASE_URL=web["DATABASE_URL"], SAKIOT_MEDIA_ARCHIVE_ENABLED=web["SAKIOT_MEDIA_ARCHIVE_ENABLED"])
     if shadow.archive_enabled(web):
         bot.update({k: web[k] for k in shadow.ARCHIVE})

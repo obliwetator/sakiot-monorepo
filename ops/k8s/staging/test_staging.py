@@ -21,7 +21,7 @@ ENV = dict(DATABASE_URL="postgres://sakiot_staging:pass@localhost/sakiot_staging
            DEV_ACCOUNT_ID="9", JWT_ACCESS_SECRET="access", JWT_REFRESH_SECRET="refresh",
            CORS_ALLOWED_ORIGIN="https://" + st.HOST, OAUTH_ALLOWED_OPENER_ORIGINS="https://" + st.HOST,
            DISCORD_REDIRECT_URI="https://" + st.HOST + "/api/discord_login", SAKIOT_MEDIA_ARCHIVE_ENABLED="0",
-           FBI_AGENT_REGISTRY_SECRET="registry", DISCORD_TOKEN_RELEASE="bot", APPLICATION_ID_RELEASE="123",
+           FBI_AGENT_REGISTRY_SECRET="registry", DISCORD_TOKEN="bot", APPLICATION_ID="123",
            BACKUP_DATABASE_URL="not-for-pods")
 
 
@@ -56,7 +56,11 @@ class Contracts(unittest.TestCase):
         env = st.split_settings(ENV)
         self.assertEqual(set(env["migrate"]), {"DATABASE_URL"})
         self.assertNotIn("not-for-pods", json.dumps(env))
+        self.assertNotIn("DISCORD_TOKEN", env["web"])
         self.assertNotIn("DISCORD_TOKEN_RELEASE", env["web"])
+        self.assertEqual(env["bot"]["DISCORD_TOKEN"], "bot")
+        self.assertEqual(env["bot"]["DISCORD_TOKEN_RELEASE"], "bot")
+        self.assertEqual(env["bot"]["APPLICATION_ID_RELEASE"], "123")
         self.assertNotIn("JWT_ACCESS_SECRET", env["bot"])
         optional = dict(ENV)
         optional.pop("OAUTH_ALLOWED_OPENER_ORIGINS")
