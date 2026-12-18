@@ -10,19 +10,12 @@ pub fn db_url() -> Result<String, env::VarError> {
     env::var("DATABASE_URL")
 }
 
-#[cfg(debug_assertions)]
+/// The Discord application this instance runs as. Each environment's file
+/// names its own; the build profile plays no part.
 pub fn discord_config() -> Result<DiscordConfig, Box<dyn Error + Send + Sync>> {
     Ok(DiscordConfig {
-        token: env::var("DISCORD_TOKEN_DEBUG")?,
-        application_id: env::var("APPLICATION_ID_DEBUG")?.parse()?,
-    })
-}
-
-#[cfg(not(debug_assertions))]
-pub fn discord_config() -> Result<DiscordConfig, Box<dyn Error + Send + Sync>> {
-    Ok(DiscordConfig {
-        token: env::var("DISCORD_TOKEN_RELEASE")?,
-        application_id: env::var("APPLICATION_ID_RELEASE")?.parse()?,
+        token: env::var("DISCORD_TOKEN")?,
+        application_id: env::var("APPLICATION_ID")?.parse()?,
     })
 }
 

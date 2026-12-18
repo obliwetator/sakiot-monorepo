@@ -20,13 +20,12 @@ offer servers the member has left, where recordings of them remain.
 
 ## Configuration
 
-The build profile picks the Discord application (`src/config.rs`): a debug
-build reads `DISCORD_TOKEN_DEBUG` and `APPLICATION_ID_DEBUG`, a release build
-the `*_RELEASE` pair. That is why staging, a release build, puts the DEBUG
-bot's credentials in the `*_RELEASE` variables. The default gRPC address is
-`[::1]:50052`; `GRPC_ADDR` overrides it. The agent refuses to start without
-`FBI_AGENT_REGISTRY_SECRET`, in every build; `cargo dev` generates one for
-local development.
+`DISCORD_TOKEN` and `APPLICATION_ID` name the Discord application the agent
+runs as (`src/config.rs`). Each environment's file sets its own: production
+the RELEASE bot, staging and local development the DEBUG bot. The default
+gRPC address is `[::1]:50052`; `GRPC_ADDR` overrides it. The agent refuses to
+start without `FBI_AGENT_REGISTRY_SECRET`, in every build; `cargo dev`
+generates one for local development.
 
 ## Releases and draining
 

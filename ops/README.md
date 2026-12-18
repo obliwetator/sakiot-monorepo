@@ -286,12 +286,9 @@ Staging reuses the production engine through `ops/deploy stage <sha>`: it
 builds, migrates `sakiot_staging`, performs the same drain-aware bot handoff
 and health-gated web cutover, and prunes old staging releases.
 
-- **Bot token.** `fbi-agent` picks its Discord credentials by build profile
-  (`#[cfg(debug_assertions)]` in `fbi-agent/src/config.rs`), and staging runs a
-  release build, so `staging.env` puts the DEBUG bot's token and application
-  id in `DISCORD_TOKEN_RELEASE` and `APPLICATION_ID_RELEASE`. Don't run a local
-  debug bot with that token while staging is up: Discord allows one gateway
-  connection per token.
+- **Bot token.** `staging.env` sets `DISCORD_TOKEN` and `APPLICATION_ID` to
+  the DEBUG bot. Don't run a local bot with that token while staging is up:
+  Discord allows one gateway connection per token.
 - **Migrations without backup.** `SAKIOT_SKIP_DB_BACKUP=1` in `staging.env`
   skips the encrypted pre-migrate backup. Deploys never run the development
   seed; import data with [`cargo dev fixtures`](../docs/local-fixtures.md).
