@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM discord_interaction_claims\n          WHERE interaction_id IN (\n                SELECT interaction_id\n                  FROM discord_interaction_claims\n                 WHERE claimed_at < now() - interval '1 day'\n                 ORDER BY claimed_at\n                 LIMIT 1000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4f47ad9fb9d3dba463957ffdab4501d17e425b21b72523a97640f6ad7ba0a520"
+}

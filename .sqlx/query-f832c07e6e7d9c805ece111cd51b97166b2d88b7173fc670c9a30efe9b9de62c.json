@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT instance_id = $1 AS \"leader!\"\n             FROM eligible_bot_instances\n            ORDER BY active_since, instance_id\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leader!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f832c07e6e7d9c805ece111cd51b97166b2d88b7173fc670c9a30efe9b9de62c"
+}

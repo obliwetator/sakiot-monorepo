@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE voice_session_leases\n            SET heartbeat_at = now(), state = $2\n          WHERE owner_instance_id = $1\n            AND guild_id = ANY($3)\n            AND heartbeat_at > now() - interval '120 seconds'\n         RETURNING guild_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "guild_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "voice_session_leases",
+            "name": "guild_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "106f2cc508ddc501460c6f105158b1b1cfa10b37bff235099b2a2a316eeea9c5"
+}

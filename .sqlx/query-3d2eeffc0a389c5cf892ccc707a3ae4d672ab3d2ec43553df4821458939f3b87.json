@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO bot_instances (\n            instance_id, role, state, grpc_address, heartbeat_at, started_at,\n            accepting_work, activated_at, release_id, pod_name, image_revision)\n         VALUES ($1, $2, $3, $4, now(), now(), $5, CASE WHEN $5 THEN now() END, $6, $7, $8)\n         ON CONFLICT (instance_id) DO UPDATE SET\n            role = EXCLUDED.role,\n            state = EXCLUDED.state,\n            grpc_address = EXCLUDED.grpc_address,\n            heartbeat_at = now(),\n            accepting_work = EXCLUDED.accepting_work,\n            activated_at = CASE\n                WHEN bot_instances.state = 'stopped' THEN EXCLUDED.activated_at\n                ELSE coalesce(bot_instances.activated_at, EXCLUDED.activated_at)\n            END,\n            release_id = EXCLUDED.release_id,\n            pod_name = EXCLUDED.pod_name,\n            image_revision = EXCLUDED.image_revision",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3d2eeffc0a389c5cf892ccc707a3ae4d672ab3d2ec43553df4821458939f3b87"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n             SELECT FROM bot_instances\n              WHERE grpc_address IS NOT NULL OR accepting_work IS NOT NULL\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "add7b31c2394c7335a18a65341b8c5b38a769f8dcd24787fe75a9989cdc5f9e1"
+}

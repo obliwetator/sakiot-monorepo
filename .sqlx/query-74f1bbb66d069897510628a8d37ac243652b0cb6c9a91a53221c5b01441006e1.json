@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(\n            (SELECT grpc_address FROM live_voice_owners WHERE guild_id = $1),\n            (SELECT grpc_address\n               FROM eligible_bot_instances\n              WHERE grpc_address IS NOT NULL\n              ORDER BY active_since DESC, instance_id\n              LIMIT 1))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "coalesce",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "74f1bbb66d069897510628a8d37ac243652b0cb6c9a91a53221c5b01441006e1"
+}

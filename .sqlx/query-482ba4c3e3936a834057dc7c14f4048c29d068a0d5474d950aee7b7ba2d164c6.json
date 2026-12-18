@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO discord_interaction_claims (interaction_id)\n         SELECT $1::bigint\n          WHERE COALESCE(\n                (SELECT owner_instance_id = $2 AND $5::boolean\n                   FROM live_voice_owners\n                  WHERE guild_id = $3),\n                $4::boolean AND EXISTS (\n                    SELECT FROM eligible_bot_instances WHERE instance_id = $2))\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "482ba4c3e3936a834057dc7c14f4048c29d068a0d5474d950aee7b7ba2d164c6"
+}

@@ -95,17 +95,20 @@ pub async fn agent_address_for_guild(
     registry: &AgentGrpcRegistry,
     guild_id: i64,
 ) -> Result<String, AppError> {
+    let lookup_failed = |err: sqlx::Error| {
+        warn!(guild_id, error=%err, "could not establish voice ownership");
+        AppError::BotUnavailable("Agent lookup failed".into())
+    };
     let address = agent_grpc_address_for_guild(pool, guild_id)
         .await
-        .map_err(|err| {
-            warn!(guild_id, error=%err, "could not establish voice ownership");
-            AppError::BotUnavailable("Agent lookup failed".into())
-        })?;
+        .map_err(lookup_failed)?;
     // Only legacy installations without a database-advertised endpoint
     // need the systemd registry. Never send a request to a warming pod.
-    if address.is_none() && sqlx::query_scalar::<_,bool>(
-        "SELECT EXISTS(SELECT FROM bot_instances WHERE grpc_address IS NOT NULL OR accepting_work IS NOT NULL)")
-        .fetch_one(pool).await.map_err(|_| AppError::BotUnavailable("Agent lookup failed".into()))? {
+    if address.is_none()
+        && agents_advertise_themselves(pool)
+            .await
+            .map_err(lookup_failed)?
+    {
         return Err(AppError::BotUnavailable("No eligible agent".into()));
     }
     Ok(resolve_agent_address(
@@ -129,13 +132,29 @@ async fn agent_grpc_address_for_guild(
     pool: &Pool<Postgres>,
     guild_id: i64,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, Option<String>>(
+    sqlx::query_scalar!(
         "SELECT COALESCE(
-            (SELECT grpc_address FROM live_voice_owners WHERE guild_id=$1),
-            (SELECT grpc_address FROM eligible_bot_instances WHERE grpc_address IS NOT NULL
-                ORDER BY active_since DESC, instance_id LIMIT 1))",
+            (SELECT grpc_address FROM live_voice_owners WHERE guild_id = $1),
+            (SELECT grpc_address
+               FROM eligible_bot_instances
+              WHERE grpc_address IS NOT NULL
+              ORDER BY active_since DESC, instance_id
+              LIMIT 1))",
+        guild_id
     )
-    .bind(guild_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Whether any agent has published its own endpoint or admission state, which
+/// every agent since the k3s handover does.
+async fn agents_advertise_themselves(pool: &Pool<Postgres>) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT FROM bot_instances
+              WHERE grpc_address IS NOT NULL OR accepting_work IS NOT NULL
+           ) AS "exists!""#
+    )
     .fetch_one(pool)
     .await
 }

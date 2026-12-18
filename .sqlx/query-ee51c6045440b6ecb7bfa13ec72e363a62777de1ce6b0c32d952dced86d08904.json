@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT owner_instance_id AS \"owner_instance_id!\"\n             FROM live_voice_owners\n            WHERE guild_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_instance_id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "live_voice_owners",
+            "name": "owner_instance_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "ee51c6045440b6ecb7bfa13ec72e363a62777de1ce6b0c32d952dced86d08904"
+}

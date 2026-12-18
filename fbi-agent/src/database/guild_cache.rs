@@ -691,9 +691,7 @@ async fn take_over(custom: &crate::Custom, initial_reap: &mut bool) -> DbResult<
         return Ok(());
     };
     let mut tx = custom.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(114677331,1)")
-        .execute(&mut *tx)
-        .await?;
+    super::runtime::lock_for_transaction(&mut tx, super::runtime::BotLock::GuildCache).await?;
     if !custom.runtime.maintains_caches()
         || !super::runtime::leader(&mut tx, &custom.runtime.config().instance_id).await?
     {

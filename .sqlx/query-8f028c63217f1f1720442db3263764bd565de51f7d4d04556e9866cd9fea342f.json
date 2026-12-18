@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO voice_session_leases (\n            guild_id, channel_id, owner_instance_id, state, heartbeat_at, started_at)\n         SELECT $1::bigint, $2::bigint, $3::text, 'active', now(), now()\n          WHERE EXISTS (SELECT FROM eligible_bot_instances WHERE instance_id = $3)\n         ON CONFLICT (guild_id) DO UPDATE SET\n            channel_id = EXCLUDED.channel_id,\n            owner_instance_id = EXCLUDED.owner_instance_id,\n            state = 'active',\n            heartbeat_at = now(),\n            started_at = now()\n          WHERE voice_session_leases.owner_instance_id = EXCLUDED.owner_instance_id\n             OR voice_session_leases.heartbeat_at <= now() - interval '120 seconds'\n             OR NOT EXISTS (\n                SELECT FROM bot_instances b\n                 WHERE b.instance_id = voice_session_leases.owner_instance_id\n                   AND b.heartbeat_at > now() - interval '120 seconds'\n                   AND b.state <> 'stopped')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8f028c63217f1f1720442db3263764bd565de51f7d4d04556e9866cd9fea342f"
+}
