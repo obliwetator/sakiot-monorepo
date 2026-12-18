@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-prepare}"
-POSTGRES_IMAGE="${SQLX_POSTGRES_IMAGE:-postgres:18-alpine}"
+POSTGRES_IMAGE="${SQLX_POSTGRES_IMAGE:-postgres:19-alpine}"
 CONTAINER_NAME="sakiot-sqlx-prepare-$$"
 CONTAINER_ID=""
 # Single source of truth for the pinned sqlx-cli version; CI reads the same
