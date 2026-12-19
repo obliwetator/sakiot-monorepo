@@ -53,4 +53,12 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10, 224.0.0.0/4]
-      ports: [{protocol: UDP, port: 1024, endPort: 65535}]
+      # Discord assigns a voice WebSocket endpoint per join. TCP 443 is
+      # already allowed above. Only the bot needs the alternate TLS ports.
+      ports:
+        - {protocol: TCP, port: 2053}
+        - {protocol: TCP, port: 2083}
+        - {protocol: TCP, port: 2087}
+        - {protocol: TCP, port: 2096}
+        - {protocol: TCP, port: 8443}
+        - {protocol: UDP, port: 1024, endPort: 65535}

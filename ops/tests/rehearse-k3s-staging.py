@@ -84,6 +84,113 @@ class Trial(st.Staging):
         return obj
 
 
+def database_drill(stack, release, configs):
+    # A failed Job must stay failed. Repair the cause and start a distinct
+    # attempt against the same database, with no partial schema to undo.
+    wrong = stack.configs({"migrate": {"DATABASE_URL":
+        f"postgres://sakiot_staging:wrong@{preview.GATEWAY}/sakiot_staging"}})
+    try:
+        stack.task("migrate", dict(release, config=wrong), "bad-auth")
+    except RuntimeError as exc:
+        if "migrate-bad-auth failed" not in str(exc):
+            raise
+    else:
+        raise AssertionError("migration with invalid credentials succeeded")
+    failed = json.loads(stack.kube("get", "job", "migrate-bad-auth", "-o", "json"))
+    assert failed["status"]["failed"] == 1 and failed["spec"]["backoffLimit"] == 0
+    assert st.query("SELECT to_regclass('public._sqlx_migrations') IS NULL") == "t"
+    stack.task("migrate", dict(release, config=configs), "first")
+    assert st.ledger() == release["migrations"]
+    # Exercise the actual PostgreSQL tools, entirely inside the transient DB.
+    docker("exec", DB, "sh", "-ec", """
+        pg_dump -U postgres -Fc -f /tmp/trial.dump sakiot_staging
+        createdb -U postgres -O sakiot_staging restored
+        pg_restore -U postgres --exit-on-error -d restored /tmp/trial.dump
+    """)
+    rows = docker("exec", DB, *lab["PSQL"], "-d", "restored", "-c",
+                  "SELECT lpad(version::text,14,'0'),encode(checksum,'hex') FROM _sqlx_migrations WHERE success")
+    assert dict(row.split("|") for row in rows.splitlines()) == release["migrations"]
+    print("Failed SQLx Job, explicit retry and restore of the full ledger passed")
+
+
+def long_call(stack, media, release):
+    owner = stack.current("bot")["metadata"]["name"]
+    hold = media / ("hold-" + owner)
+    hold.touch()
+    docker("exec", "-i", DB, *lab["PSQL"], "-d", "sakiot_staging", data=f"""
+        INSERT INTO voice_session_leases (guild_id, channel_id, owner_instance_id, state)
+        SELECT 42, 10, instance_id, 'active' FROM bot_instances
+        WHERE pod_name='{owner}' AND accepting_work;
+    """)
+    route = """SELECT owner_instance_id, grpc_address, started_at FROM live_voice_owners
+               JOIN voice_session_leases USING (guild_id, owner_instance_id) WHERE guild_id=42"""
+    original = st.query(route)
+    assert original
+    web = stack.current("web")["metadata"]["uid"]
+    frontend = stack.current("frontend")["metadata"]["uid"]
+    for i in ("4", "5", "6"):
+        changed = dict(release, sha=i*40, revisions=dict(release["revisions"], bot=i*40))
+        st.operate(stack, "deploy", changed)
+        st.wait_for(lambda: len(stack.pods("bot")) == 2, "idle predecessor still running", 50)
+        draining = [p for p in stack.pods("bot") if p["metadata"].get("deletionTimestamp")]
+        assert [p["metadata"]["name"] for p in draining] == [owner]
+        for pod in stack.pods("bot"):
+            resources = pod["spec"]["containers"][0]["resources"]
+            assert resources["requests"] == {"cpu": "200m", "memory": "256Mi"}
+            assert resources["limits"] == {"memory": "768Mi"}
+        assert stack.current("web")["metadata"]["uid"] == web
+        assert stack.current("frontend")["metadata"]["uid"] == frontend
+        assert st.query(route) == original
+        assert st.query("SELECT count(*) FROM eligible_bot_instances") == "1"
+
+    # Interrupt a config-only update after it has replaced the web process.
+    # Recovery must reuse that process and keep the original call address.
+    bot = stack.current("bot")["metadata"]["uid"]
+    env = dict(st.configuration(), SAKIOT_API_DOCS="false")
+    verified = st.read("verified")
+    with patch.object(st, "configuration", return_value=env):
+        with patch.object(stack, "verify_all", side_effect=InterruptedError):
+            try:
+                st.operate(stack, "deploy", changed)
+            except InterruptedError:
+                pass
+            else:
+                raise AssertionError("interruption point never reached")
+        assert st.read("pending") and st.read("verified") == verified
+        replaced = stack.current("web")["metadata"]["uid"]
+        assert replaced != web
+        st.operate(stack, "deploy", changed)
+        assert not st.read("pending") and st.read("verified") != verified
+        assert stack.current("web")["metadata"]["uid"] == replaced
+        assert stack.current("frontend")["metadata"]["uid"] == frontend
+        assert stack.current("bot")["metadata"]["uid"] == bot
+        assert st.query(route) == original
+    st.operate(stack, "rollback")
+    assert stack.current("bot")["metadata"]["uid"] == bot
+    assert st.query(route) == original
+    hold.unlink()
+    st.wait_for(lambda: len(stack.pods("bot")) == 1, "owner did not terminate", 50)
+    st.quiet()
+    print("Long call retained its lease and jam target through three updates, web interruption, retry and rollback")
+
+
+def check_voice_policy(stack):
+    policies = {p["metadata"]["name"]: p["spec"] for p in
+                json.loads(stack.kube("get", "networkpolicies", "-o", "json"))["items"]}
+    voice = policies["discord-voice"]
+    assert voice["podSelector"] == {"matchLabels": {"app": "bot"}}
+    assert voice["policyTypes"] == ["Egress"]
+    rule, = voice["egress"]
+    shared = policies["discord-and-archive"]["egress"]
+    https, = [r for r in shared if {"protocol": "TCP", "port": 443} in r["ports"]]
+    assert rule["to"] == https["to"]
+    assert rule["to"][0]["ipBlock"]["cidr"] == "0.0.0.0/0"
+    assert "10.0.0.0/8" in rule["to"][0]["ipBlock"]["except"]
+    assert {(p["protocol"], p["port"], p.get("endPort")) for p in rule["ports"]} == {
+        ("TCP", port, None) for port in (2053, 2083, 2087, 2096, 8443)
+    } | {("UDP", 1024, 65535)}
+
+
 def exercise(tmp, release):
     st.STATE = preview.CONFIG = tmp
     st.MARKER = tmp / "active"
@@ -134,10 +241,10 @@ def exercise(tmp, release):
     for ref in (stack.image(release, n) for n in ("migrate", "web", "frontend")):
         docker("exec", NAME, "ctr", "images", "pull", ref)
     stack.bootstrap()
+    check_voice_policy(stack)
     configs = stack.configs(st.split_settings(st.configuration()))
     print("Migrating fresh disposable PostgreSQL through SQLx Job")
-    stack.task("migrate", dict(release, config=configs), "first")
-    assert st.ledger() == release["migrations"]
+    database_drill(stack, release, configs)
     st.quiet()
     # The first handoff's legacy systemd operations are tested separately.
     st.preview.save(tmp / "pending", st.render_record(release, configs, None))
@@ -146,6 +253,12 @@ def exercise(tmp, release):
     stack.rolling = False
     st.promote(st.read("pending"))
     st.operate(stack, "verify", release["sha"])
+    curl = ["curl", "-fsS", "--max-time", "8", "--resolve", st.HOST + ":443:127.0.0.1"]
+    origin = "https://" + st.HOST
+    assert local([*curl, "-c", "/tmp/test.cookies", "-H", "X-Dev-Login-Secret: test",
+                  origin + "/api/dev_login"]) == "dev login ok"
+    assert json.loads(local([*curl, "-b", "/tmp/test.cookies", origin + "/api/users/current/sessions"]))
+    print("Dev login and authenticated session lookup through TLS passed")
     web = stack.current("web")["metadata"]["uid"]
     frontend = stack.current("frontend")["metadata"]["uid"]
     print("Testing three simultaneous terminations and independent updates")
@@ -179,6 +292,7 @@ def exercise(tmp, release):
     st.quiet()
     assert restored["release"]["sha"] == "2"*40
     print("Migration, TLS, release verification, three drains and rollback passed")
+    long_call(stack, media, release)
 
 
 if __name__ == "__main__":

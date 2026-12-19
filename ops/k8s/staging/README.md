@@ -86,6 +86,13 @@ changes. Bot-only releases preserve web and frontend pod identities.
 New assets publish before HTML. The previous bundle and at least 30 days
 of retired assets are retained.
 
+Discord assigns a separate voice WebSocket on each join or move. The bot
+needs outbound TCP 443, 2053, 2083, 2087, 2096 and 8443 to public endpoints
+before UDP audio can start. The alternate ports belong only in the bot's
+egress policy. No incoming TCP port needs opening. If joins intermittently
+time out, check the installed `discord-voice` NetworkPolicy and compare
+the bot's outgoing TCP connection states during successful and failed joins.
+
 Keep one preview slot and the Phase 4 allowance of 62. With 100 connections,
 three reserved and 20 held back, 77 remain. Production reserves 29, one
 preview 12, staging web 16 and each staging bot five. Four staging bots
