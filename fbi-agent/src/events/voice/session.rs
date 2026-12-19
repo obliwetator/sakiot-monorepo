@@ -539,35 +539,17 @@ async fn switch_channel(
                 "target voice handoff failed: {}",
                 target_error
             );
-            let actual = actual_bot_channel(ctx, guild_id, Some(call.clone())).await;
-            if actual == Some(target_channel) {
-                update_lease_after_handoff(pool, runtime, guild_id, target_channel).await;
-                crate::events::voice_receiver::complete_handoff(
-                    ctx,
-                    guild_id,
-                    target_channel,
-                    chrono::Utc::now().timestamp_millis(),
-                    operation.has_afk_channel,
-                    operation.pending_cap_seconds,
-                )
-                .await;
-                return ConnectReport {
-                    outcome: VoiceConnectOutcome::Switched,
-                    audit_outcome: "switched_after_join_error",
-                    error: Some(target_error),
-                    fallback_outcome: Some("not_needed_target_connected"),
-                    fallback_error: None,
-                };
-            }
-
+            // Discord can assign the target before the voice WebSocket opens.
+            // Songbird retains that gateway state even on driver failure. Only
+            // a successful join can complete a handoff or move the lease.
             let previous_occupied = cached_human_member_count(ctx, guild_id, old_channel)
                 .map(|count| count > 0)
                 .unwrap_or(true);
-            if previous_occupied {
+            let fallback_error = if previous_occupied {
                 crate::events::voice_receiver::begin_handoff(
                     ctx,
                     guild_id,
-                    actual.unwrap_or(target_channel),
+                    target_channel,
                     Some(old_channel),
                     operation.has_afk_channel,
                     operation.pending_cap_seconds,
@@ -596,79 +578,37 @@ async fn switch_channel(
                             fallback_error: None,
                         };
                     }
-                    Err(fallback_error) => {
-                        let actual_after =
-                            actual_bot_channel(ctx, guild_id, Some(call.clone())).await;
-                        retain_or_release_after_failure(
-                            pool,
-                            manager,
-                            ctx,
-                            runtime,
-                            guild_id,
-                            actual_after,
-                            operation,
-                        )
-                        .await;
-                        return ConnectReport {
-                            outcome: VoiceConnectOutcome::Failed(format!(
-                                "target handoff failed: {target_error}; fallback failed: {fallback_error}"
-                            )),
-                            audit_outcome: "switch_and_fallback_failed",
-                            error: Some(target_error),
-                            fallback_outcome: Some("failed"),
-                            fallback_error: Some(fallback_error),
-                        };
-                    }
+                    Err(err) => Some(err),
                 }
-            }
-
-            crate::events::voice_receiver::cancel_handoff(ctx, guild_id).await;
-            retain_or_release_after_failure(
-                pool, manager, ctx, runtime, guild_id, actual, operation,
-            )
-            .await;
-            ConnectReport {
-                outcome: VoiceConnectOutcome::Failed(format!(
-                    "target handoff failed: {target_error}"
-                )),
-                audit_outcome: "switch_failed_previous_empty",
-                error: Some(target_error),
-                fallback_outcome: Some("skipped_previous_empty"),
-                fallback_error: None,
-            }
+            } else {
+                None
+            };
+            cleanup_failed_join(&ctx.data, manager, guild_id, pool, runtime).await;
+            failed_handoff(target_error, fallback_error)
         }
     }
 }
 
-async fn retain_or_release_after_failure(
-    pool: &Pool<Postgres>,
-    manager: &Arc<songbird::Songbird>,
-    ctx: &Context,
-    runtime: Option<&crate::runtime::RuntimeState>,
-    guild_id: GuildId,
-    actual_channel: Option<ChannelId>,
-    operation: &VoiceOperation,
-) {
-    intend_channel(&ctx.data, guild_id, actual_channel).await;
-    if let Some(actual_channel) = actual_channel {
-        update_lease_after_handoff(pool, runtime, guild_id, actual_channel).await;
-        crate::events::voice_receiver::complete_handoff(
-            ctx,
-            guild_id,
-            actual_channel,
-            chrono::Utc::now().timestamp_millis(),
-            operation.has_afk_channel,
-            operation.pending_cap_seconds,
-        )
-        .await;
-        return;
+fn failed_handoff(target_error: String, fallback_error: Option<String>) -> ConnectReport {
+    let (audit_outcome, fallback_outcome, message) = match &fallback_error {
+        Some(err) => (
+            "switch_and_fallback_failed",
+            "failed",
+            format!("target handoff failed: {target_error}; fallback failed: {err}"),
+        ),
+        None => (
+            "switch_failed_previous_empty",
+            "skipped_previous_empty",
+            format!("target handoff failed: {target_error}"),
+        ),
+    };
+    ConnectReport {
+        outcome: VoiceConnectOutcome::Failed(message),
+        audit_outcome,
+        error: Some(target_error),
+        fallback_outcome: Some(fallback_outcome),
+        fallback_error,
     }
-
-    cleanup_failed_fresh_join(&ctx.data, manager, guild_id, pool, runtime).await;
-    if !current_channel_is_some(manager.get(guild_id)).await {
-        release_disconnected_lease(pool, runtime, guild_id).await;
-    }
-    refresh_active_voice_connection_gauge(&ctx.data, Some(manager)).await;
 }
 
 async fn join_fresh(
@@ -745,15 +685,7 @@ async fn join_fresh(
             }
         }
         Err(err) => {
-            cleanup_failed_fresh_join(&ctx.data, manager, guild_id, pool, runtime).await;
-            if let Err(release_err) =
-                crate::deployment::release_voice_session(pool, rt, guild_id).await
-            {
-                warn!(
-                    guild_id = guild_id.get(),
-                    "voice lease release failed after join error: {}", release_err
-                );
-            }
+            cleanup_failed_join(&ctx.data, manager, guild_id, pool, runtime).await;
             ConnectReport::failed(err, "join_failed")
         }
     }
@@ -797,7 +729,24 @@ async fn issue_join(
                 .await
                 .map_err(|err| err.to_string())?
         };
-        join.await.map_err(|err| err.to_string())
+        if let Err(err) = join.await {
+            if let songbird::error::JoinError::Driver(reason) = &err {
+                // Never log the raw endpoint, session, token or WebSocket error.
+                let handler = call.lock().await;
+                let port = handler
+                    .current_connection()
+                    .and_then(|info| info.endpoint.rsplit_once(':')?.1.parse::<u16>().ok());
+                warn!(
+                    guild_id = guild_id.get(),
+                    channel_id = channel_id.get(),
+                    voice_ws_port = ?port,
+                    timed_out = matches!(reason, songbird::error::ConnectionError::TimedOut),
+                    "voice driver failed to connect"
+                );
+            }
+            return Err(err.to_string());
+        }
+        Ok(())
     })
     .await
     .map_err(|_| "voice join timed out".to_string())?
@@ -824,7 +773,7 @@ async fn update_lease_after_handoff(
     }
 }
 
-async fn cleanup_failed_fresh_join(
+async fn cleanup_failed_join(
     data: &Arc<RwLock<TypeMap>>,
     manager: &Arc<songbird::Songbird>,
     guild_id: GuildId,
@@ -848,6 +797,7 @@ async fn cleanup_failed_fresh_join(
             DepartureNotify::Registry,
         )
         .await;
+        release_disconnected_lease(pool, runtime, guild_id).await;
     }
     refresh_active_voice_connection_gauge(data, Some(manager)).await;
 }
@@ -1019,6 +969,46 @@ mod tests {
             VoiceConnectOutcome::Failed("boom".to_string()).user_message(),
             "Failed to join voice: boom"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_driver_join_can_leave_gateway_target_but_must_allow_retry() {
+        use serenity::all::{ChannelId, GuildId, UserId};
+        use serenity::prelude::{RwLock, TypeMap};
+        use std::sync::Arc;
+
+        let mut config = songbird::Config::default();
+        config.driver_retry.retry_limit = std::num::NonZeroU8::new(1);
+        let manager = songbird::Songbird::serenity_from_config(config);
+        manager.initialise_client_data(1, UserId::new(1));
+        let guild = GuildId::new(2);
+        let target = ChannelId::new(3);
+        let call = manager.get_or_insert(guild);
+        let join = {
+            let mut handler = call.lock().await;
+            let join = handler.join(target).await.unwrap();
+            handler.update_state("session".into(), Some(target));
+            // Invalid URL so the real driver fails without touching the network.
+            handler.update_server(":2083".into(), "dummy".into());
+            join
+        };
+        let err = join.await.unwrap_err();
+        assert!(matches!(err, songbird::error::JoinError::Driver(_)));
+        assert_eq!(
+            call.lock().await.current_connection().unwrap().channel_id,
+            target.into()
+        );
+
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let data = Arc::new(RwLock::new(TypeMap::new()));
+        super::cleanup_failed_join(&data, &manager, guild, &pool, None).await;
+        assert!(manager.get(guild).is_none());
+        let report = super::failed_handoff(err.to_string(), None);
+        assert_eq!(report.audit_outcome, "switch_failed_previous_empty");
+        assert!(report.outcome.should_retry_routing());
+        let report = super::failed_handoff(err.to_string(), Some("fallback failed".into()));
+        assert_eq!(report.audit_outcome, "switch_and_fallback_failed");
+        assert!(report.outcome.should_retry_routing());
     }
 
     #[test]
