@@ -20,6 +20,19 @@ pub struct RtpData {
 }
 
 impl RtpData {
+    /// Payload after the RTP header, extensions and trailing padding have been
+    /// excluded. In Decrypt and Decode modes this is the Opus frame. In Pass
+    /// mode the packet has not been decrypted and the contents are opaque.
+    pub fn audio_payload(&self) -> Option<&[u8]> {
+        // CSRC count is in 32-bit words. discortp 0.6's payload() advances
+        // by that many bytes instead, leaving part of the header in the audio.
+        let csrc_count = RtpPacket::new(&self.packet)?.get_csrc_count();
+        let header_len = RtpPacket::minimum_packet_size() + 4 * usize::from(csrc_count);
+        let payload = self.packet.get(header_len..)?;
+        let end = payload.len().checked_sub(self.payload_end_pad)?;
+        payload.get(self.payload_offset..end)
+    }
+
     /// Create a zero-copy view of the inner RTP packet.
     ///
     /// This allows easy access to packet header fields, taking them from the underlying

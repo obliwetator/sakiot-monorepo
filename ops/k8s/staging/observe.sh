@@ -24,9 +24,9 @@ SQL
         at=$(date +%s)
         selector='job="otel-collector",exported_job="fbi-agent",deployment_environment="staging"'
         for metric in bot_up audio_packets_received_total audio_packets_dropped_total \
-                      voice_dave_packets_dropped_total guild_recorder_queue_depth; do
+                      voice_dave_packets_dropped_total voice_receive_events_total guild_recorder_queue_depth; do
             case $metric in
-                *_total) expression="sum by (instance_id,release_id,reason) (increase($metric{$selector}[${seconds}s]))" ;;
+                *_total) expression="sum by (instance_id,release_id,reason,event) (increase($metric{$selector}[${seconds}s]))" ;;
                 *) expression="max by (instance_id,release_id) (max_over_time($metric{$selector}[${seconds}s]))" ;;
             esac
             curl -fsSG --max-time 12 --noproxy '*' http://127.0.0.1:9090/api/v1/query \

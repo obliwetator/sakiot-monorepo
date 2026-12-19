@@ -185,3 +185,5 @@ Start a new call to check replacement admission. Compare per-process packet
 drops, queue depth and decryption failures against the control. Missing
 series are unknown. Decoded silence can include natural quiet and padding.
 Inspect the packet timeline and control signal before attributing a gap.
+See the [Songbird diagnostics and staging baseline](../../../vendor/README.md#receive-diagnostics)
+for the meaning of each receive event and how to compare recordings.

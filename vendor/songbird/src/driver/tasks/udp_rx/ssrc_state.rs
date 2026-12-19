@@ -6,16 +6,15 @@ use crate::{
         DecodeConfig,
         DecodeMode,
     },
-    events::context_data::{RtpData, VoiceData},
+    events::context_data::VoiceData,
 };
-use discortp::{rtp::RtpExtensionPacket, Packet, PacketSize};
 use opus2::{Decoder as OpusDecoder, ErrorCode};
-use tracing::{error, warn};
+use tracing::error;
 
 #[derive(Debug)]
 pub struct SsrcState {
     playout_buffer: PlayoutBuffer,
-    crypto_mode: CryptoMode,
+    highest_sequence: RtpSequence,
     decoder: OpusDecoder,
     decode_size: PacketDecodeSize,
     pub(crate) prune_time: Instant,
@@ -24,7 +23,7 @@ pub struct SsrcState {
 }
 
 impl SsrcState {
-    pub fn new(pkt: &RtpPacket<'_>, crypto_mode: CryptoMode, config: &Config) -> Self {
+    pub fn new(pkt: &RtpPacket<'_>, config: &Config) -> Self {
         let playout_capacity = config.playout_buffer_length.get() + config.playout_spike_length;
         let (sample_rate, channels) = match config.decode_mode {
             DecodeMode::Decode(config) => (config.sample_rate, config.channels),
@@ -33,7 +32,7 @@ impl SsrcState {
 
         Self {
             playout_buffer: PlayoutBuffer::new(usize::from(playout_capacity), pkt.get_sequence().0),
-            crypto_mode,
+            highest_sequence: pkt.get_sequence().0,
             decoder: OpusDecoder::new(sample_rate.into(), channels.into())
                 .expect("Failed to create new Opus decoder for source."),
             decode_size: PacketDecodeSize::TwentyMillis,
@@ -48,6 +47,20 @@ impl SsrcState {
             .expect("Failed to create new Opus decoder for source.");
 
         self.channels = config.channels;
+    }
+
+    // Use the same half-range ordering as the playout buffer. Never move
+    // backwards on reordering or count a second gap after a duplicate.
+    pub fn observe_sequence(&mut self, sequence: RtpSequence) {
+        let advance = (sequence - self.highest_sequence).0 as i16;
+        if advance <= 0 {
+            ReceiveEvent::ReorderedOrDuplicate.add(1);
+        } else {
+            if advance > 1 {
+                ReceiveEvent::IngressGap.add((advance - 1) as u64);
+            }
+            self.highest_sequence = sequence;
+        }
     }
 
     pub fn store_packet(&mut self, packet: StoredPacket, config: &Config) {
@@ -66,7 +79,7 @@ impl SsrcState {
         // different cases: null packet who we want to decode as a miss, and packet who we must ignore temporarily.
         let m_pkt = self.playout_buffer.fetch_packet(config);
         let pkt = match m_pkt {
-            PacketLookup::Packet(StoredPacket { packet, decrypted }) => Some((packet, decrypted)),
+            PacketLookup::Packet(pkt) => Some(pkt),
             PacketLookup::MissedPacket => None,
             PacketLookup::Filling => return Ok(None),
         };
@@ -77,36 +90,16 @@ impl SsrcState {
         };
 
         let should_decode = config.decode_mode.should_decode();
-        if let Some((packet, decrypted)) = pkt {
-            let rtp = RtpPacket::new(&packet).unwrap();
-            let extensions = rtp.get_extension() != 0;
-
-            let payload = rtp.payload();
-            let payload_offset = self.crypto_mode.payload_prefix_len();
-            let payload_end_pad = payload.len() - self.crypto_mode.payload_suffix_len();
-
-            // We still need to compute missed packets here in case of long loss chains or similar.
-            // This occurs due to the fallback in 'store_packet' (i.e., empty buffer and massive seq difference).
-            // Normal losses should be handled by the below `else` branch.
-            let new_seq: u16 = rtp.get_sequence().into();
-            let missed_packets = new_seq.saturating_sub(self.playout_buffer.next_seq().0);
-
-            // TODO: maybe hand over audio and extension indices alongside packet?
-            let (audio, _packet_size) = self.scan_and_decode(
-                &payload[payload_offset..payload_end_pad],
-                extensions,
-                missed_packets,
-                should_decode && decrypted,
-            )?;
-
-            let rtp_data = RtpData {
-                packet,
-                payload_offset,
-                payload_end_pad,
-            };
-
-            out.packet = Some(rtp_data);
-            out.decoded_voice = audio;
+        if let Some(StoredPacket { data, decrypted }) = pkt {
+            // Use the exact bounds from receive, including any extension and
+            // variable-length trailer. Missing slots are handled below, once
+            // per tick. The next sequence has already advanced (and may wrap).
+            if should_decode && decrypted {
+                let opus = data.audio_payload().ok_or(Error::IllegalVoicePacket)?;
+                out.decoded_voice = Some(self.decode(opus)?);
+            }
+            ReceiveEvent::Delivered.add(1);
+            out.packet = Some(data);
         } else if should_decode {
             let mut audio = vec![0; self.decode_size.len()];
             let dest_samples = (&mut audio[..])
@@ -121,73 +114,40 @@ impl SsrcState {
         Ok(Some(out))
     }
 
-    fn scan_and_decode(
-        &mut self,
-        data: &[u8],
-        extension: bool,
-        missed_packets: u16,
-        decode: bool,
-    ) -> Result<(Option<Vec<i16>>, usize)> {
-        let start = if extension {
-            RtpExtensionPacket::new(data)
-                .map(|pkt| pkt.packet_size())
-                .ok_or_else(|| {
-                    error!("Extension packet indicated, but insufficient space.");
-                    Error::IllegalVoicePacket
-                })
-        } else {
-            Ok(0)
-        }?;
+    fn decode(&mut self, data: &[u8]) -> Result<Vec<i16>> {
+        let mut out = vec![0; self.decode_size.len()];
 
-        let pkt = if decode {
-            let mut out = vec![0; self.decode_size.len()];
+        // In general, we should expect 20 ms frames.
+        // However, Discord occasionally like to surprise us with something bigger.
+        // This is *sender-dependent behaviour*.
+        //
+        // This should scan up to find the "correct" size that a source is using,
+        // and then remember that.
+        loop {
+            let tried_audio_len = self.decoder.decode(data, &mut out, false);
+            match tried_audio_len {
+                Ok(audio_len) => {
+                    // Decoding to stereo: audio_len refers to sample count irrespective of channel count.
+                    // => multiply by number of channels.
+                    out.truncate(self.channels.channels() * audio_len);
 
-            for _ in 0..missed_packets {
-                let dest_samples = (&mut out[..])
-                    .try_into()
-                    .expect("Decode logic will cap decode buffer size at i32::MAX.");
-                if let Err(e) = self.decoder.decode(&[], dest_samples, false) {
-                    warn!("Issue while decoding for missed packet: {:?}.", e);
-                }
+                    break;
+                },
+                Err(e) if e.code() == ErrorCode::BufferTooSmall => {
+                    if self.decode_size.can_bump_up() {
+                        self.decode_size = self.decode_size.bump_up();
+                        out = vec![0; self.decode_size.len()];
+                    } else {
+                        error!("Received packet larger than Opus standard maximum,");
+                        return Err(Error::IllegalVoicePacket);
+                    }
+                },
+                Err(e) => {
+                    error!("Failed to decode received packet: {:?}.", e);
+                    return Err(e.into());
+                },
             }
-
-            // In general, we should expect 20 ms frames.
-            // However, Discord occasionally like to surprise us with something bigger.
-            // This is *sender-dependent behaviour*.
-            //
-            // This should scan up to find the "correct" size that a source is using,
-            // and then remember that.
-            loop {
-                let tried_audio_len = self.decoder.decode(&data[start..], &mut out, false);
-                match tried_audio_len {
-                    Ok(audio_len) => {
-                        // Decoding to stereo: audio_len refers to sample count irrespective of channel count.
-                        // => multiply by number of channels.
-                        out.truncate(self.channels.channels() * audio_len);
-
-                        break;
-                    },
-                    Err(e) if e.code() == ErrorCode::BufferTooSmall => {
-                        if self.decode_size.can_bump_up() {
-                            self.decode_size = self.decode_size.bump_up();
-                            out = vec![0; self.decode_size.len()];
-                        } else {
-                            error!("Received packet larger than Opus standard maximum,");
-                            return Err(Error::IllegalVoicePacket);
-                        }
-                    },
-                    Err(e) => {
-                        error!("Failed to decode received packet: {:?}.", e);
-                        return Err(e.into());
-                    },
-                }
-            }
-
-            Some(out)
-        } else {
-            None
-        };
-
-        Ok((pkt, data.len() - start))
+        }
+        Ok(out)
     }
 }

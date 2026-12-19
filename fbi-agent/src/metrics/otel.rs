@@ -183,6 +183,7 @@ impl BotMetrics {
         register_event_counters(&instruments);
         register_recording_counters(&instruments);
         register_dave_drops(&instruments);
+        register_voice_receive_events(&instruments);
     }
 }
 
@@ -202,6 +203,24 @@ fn register_dave_drops(instruments: &Instruments) {
                 let mut labels = deployment_labels(&runtime, release_id.as_str());
                 labels.push(KeyValue::new("reason", reason.as_str()));
                 observer.observe(reason.count(), &labels);
+            }
+        })
+        .build();
+}
+
+/// The event counts cover different stages and can overlap. Compare them
+/// separately for one deployment instance (see vendor/README.md).
+fn register_voice_receive_events(instruments: &Instruments) {
+    let (_, runtime, release_id) = instruments.context();
+    instruments
+        .meter
+        .u64_observable_counter("voice_receive_events")
+        .with_description("Songbird RTP arrival, playout and refill events by kind")
+        .with_callback(move |observer| {
+            for (event, name) in songbird::driver::ReceiveEvent::ALL {
+                let mut labels = deployment_labels(&runtime, release_id.as_str());
+                labels.push(KeyValue::new("event", name));
+                observer.observe(event.count(), &labels);
             }
         })
         .build();

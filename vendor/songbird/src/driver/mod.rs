@@ -18,6 +18,8 @@ mod dave_drops;
 #[cfg(feature = "receive")]
 mod decode_mode;
 mod mix_mode;
+#[cfg(feature = "receive")]
+mod receive_stats;
 pub mod retry;
 mod scheduler;
 pub(crate) mod tasks;
@@ -34,6 +36,8 @@ pub use dave_drops::DaveDropReason;
 #[cfg(feature = "receive")]
 pub use decode_mode::*;
 pub use mix_mode::MixMode;
+#[cfg(feature = "receive")]
+pub use receive_stats::ReceiveEvent;
 pub use scheduler::{
     get_default_scheduler,
     Config as SchedulerConfig,

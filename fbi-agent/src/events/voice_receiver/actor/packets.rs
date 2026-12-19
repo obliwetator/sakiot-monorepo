@@ -5,7 +5,6 @@ use serenity::{
     client::Context,
     model::id::{ChannelId, GuildId},
 };
-use songbird::packet::{Packet, PacketSize, rtp::RtpExtensionPacket};
 
 use super::RecorderCommand;
 use crate::events::voice_receiver::disconnect::{self, recording_channel_has_human_members};
@@ -13,32 +12,8 @@ use crate::events::voice_receiver::disconnect::{self, recording_channel_has_huma
 pub(in crate::events::voice_receiver) fn extract_opus_payload(
     data: &songbird::events::context_data::VoiceData,
 ) -> Option<Vec<u8>> {
-    data.packet.as_ref().map(|rtp| {
-        let view = rtp.rtp();
-        let payload = view.payload();
-        let start = rtp.payload_offset.min(payload.len());
-        let end = rtp.payload_end_pad.min(payload.len());
-        if end <= start {
-            return Vec::new();
-        }
-        let body = &payload[start..end];
-        let opus = if view.get_extension() != 0 {
-            match RtpExtensionPacket::new(body) {
-                Some(ext) => {
-                    let off = ext.packet_size();
-                    if off >= body.len() {
-                        &[][..]
-                    } else {
-                        &body[off..]
-                    }
-                }
-                None => body,
-            }
-        } else {
-            body
-        };
-        opus.to_vec()
-    })
+    // Songbird has already stripped the RTP extension and DAVE trailer.
+    Some(data.packet.as_ref()?.audio_payload()?.to_vec())
 }
 
 pub(in crate::events::voice_receiver) fn disconnect_command(

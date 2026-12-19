@@ -1,11 +1,11 @@
 use super::*;
-use bytes::Bytes;
+use crate::events::context_data::RtpData;
 use std::collections::VecDeque;
 use tracing::trace;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoredPacket {
-    pub packet: Bytes,
+    pub data: RtpData,
     // We need to store this as it's possible that a user can change config modes.
     pub decrypted: bool,
 }
@@ -29,6 +29,9 @@ pub struct StoredPacket {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PlayoutMode {
     Fill,
+    // A previously active buffer ran dry. Exclude idle time while it is
+    // completely empty, startup buffering and intentional timestamp holds.
+    Refill { started: bool },
     Drain,
 }
 
@@ -64,8 +67,7 @@ impl PlayoutBuffer {
     ///
     /// An out of bounds packet must create any remaining `None`s
     pub fn store_packet(&mut self, packet: StoredPacket, config: &Config) {
-        let rtp = RtpPacket::new(&packet.packet)
-            .expect("FATAL: earlier valid packet now invalid (store)");
+        let rtp = packet.data.rtp();
 
         if self.current_timestamp.is_none() {
             self.current_timestamp = Some(reset_timeout(&rtp, config));
@@ -86,6 +88,7 @@ impl PlayoutBuffer {
             && desired_index >= err_threshold;
 
         if desired_index < 0 {
+            ReceiveEvent::Late.add(1);
             trace!("Missed packet arrived late, discarding from playout.");
         } else if !handling_desync && desired_index >= 64 {
             trace!(
@@ -99,6 +102,7 @@ impl PlayoutBuffer {
             self.consecutive_store_fails += 1;
         } else {
             let index = if handling_desync {
+                ReceiveEvent::ResetSkipped.add(desired_index as u64);
                 self.buffer.clear();
                 self.next_seq = pkt_seq;
 
@@ -119,14 +123,22 @@ impl PlayoutBuffer {
     }
 
     pub fn fetch_packet(&mut self, config: &Config) -> PacketLookup {
-        if self.playout_mode == PlayoutMode::Fill {
-            return PacketLookup::Filling;
+        match &mut self.playout_mode {
+            PlayoutMode::Drain => {},
+            PlayoutMode::Refill { started } if !self.buffer.is_empty() => {
+                if !*started {
+                    ReceiveEvent::Refill.add(1);
+                    *started = true;
+                }
+                ReceiveEvent::RefillTick.add(1);
+                return PacketLookup::Filling;
+            },
+            _ => return PacketLookup::Filling,
         }
 
         let out = match self.buffer.pop_front() {
             Some(Some(pkt)) => {
-                let rtp = RtpPacket::new(&pkt.packet)
-                    .expect("FATAL: earlier valid packet now invalid (fetch)");
+                let rtp = pkt.data.rtp();
 
                 // The curr_ts captures the current playout point; we want to
                 // be able to emit *all* packets with a smaller timestamp.
@@ -174,6 +186,7 @@ impl PlayoutBuffer {
                 }
             },
             Some(None) => {
+                ReceiveEvent::Missed.add(1);
                 self.next_seq += 1;
                 PacketLookup::MissedPacket
             },
@@ -181,7 +194,7 @@ impl PlayoutBuffer {
         };
 
         if self.buffer.is_empty() {
-            self.playout_mode = PlayoutMode::Fill;
+            self.playout_mode = PlayoutMode::Refill { started: false };
             self.current_timestamp = None;
         }
 
@@ -190,10 +203,6 @@ impl PlayoutBuffer {
         }
 
         out
-    }
-
-    pub fn next_seq(&self) -> RtpSequence {
-        self.next_seq
     }
 }
 

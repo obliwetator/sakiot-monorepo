@@ -1,11 +1,13 @@
 mod decode_sizes;
 mod playout_buffer;
 mod ssrc_state;
+#[cfg(test)]
+mod tests;
 
 use self::{decode_sizes::*, playout_buffer::*, ssrc_state::*};
 
 use super::message::*;
-use crate::driver::{CryptoMode, DaveDropReason, DecodeMode};
+use crate::driver::{CryptoMode, DaveDropReason, DecodeMode, ReceiveEvent};
 use crate::{
     constants::*,
     driver::crypto::Cipher,
@@ -155,24 +157,27 @@ impl UdpRx {
                     return;
                 }
 
+                ReceiveEvent::Received.add(1);
+                // Track only known streams. The first accepted packet seeds
+                // the sequence in SsrcState without allocating a second map.
+                if let Some(state) = self.decoder_map.get_mut(&rtp.get_ssrc()) {
+                    state.observe_sequence(rtp.get_sequence().0);
+                }
+
                 let mut packet_data = if self.config.decode_mode.should_decrypt() {
-                    let out = self.cipher.decrypt_rtp_in_place(&mut rtp).map(|(s, t)| {
-                        if rtp.get_padding() != 0 {
-                            let payload = rtp.payload();
-                            let payload_length = payload.len();
-                            let padding_count = payload[payload_length - t - 1] as usize;
-
-                            (s, t + padding_count, true)
-                        } else {
-                            (s, t, true)
-                        }
-                    });
-
-                    if let Err(ref e) = out {
-                        warn!("RTP decryption failed: {:?}", e);
-                    }
-
-                    out.ok()
+                    let (start, tail) = match self.cipher.decrypt_rtp_in_place(&mut rtp) {
+                        Ok(bounds) => bounds,
+                        Err(e) => {
+                            warn!("RTP decryption failed: {:?}", e);
+                            return;
+                        },
+                    };
+                    let Some(tail) =
+                        validated_tail(rtp.payload(), start, tail, rtp.get_padding() != 0)
+                    else {
+                        return;
+                    };
+                    Some((start, tail, true))
                 } else {
                     None
                 };
@@ -255,25 +260,26 @@ impl UdpRx {
                 let entry = self
                     .decoder_map
                     .entry(rtp.get_ssrc())
-                    .or_insert_with(|| SsrcState::new(&rtp, crypto_mode, &self.config));
+                    .or_insert_with(|| SsrcState::new(&rtp, &self.config));
 
                 // Only do this on RTP, rather than RTCP -- this pins decoder state liveness
                 // to *speech* rather than just presence.
                 entry.refresh_timer(self.config.decode_state_timeout.into());
 
-                let store_pkt = StoredPacket {
+                // Raw RTP events and buffered VoiceTicks must use the same bounds.
+                let packet = InternalRtpPacket {
                     packet: packet.freeze(),
+                    payload_offset: rtp_body_start,
+                    payload_end_pad: rtp_body_tail,
+                };
+                let store_pkt = StoredPacket {
+                    data: (&packet).into(),
                     decrypted,
                 };
-                let packet = store_pkt.packet.clone();
                 entry.store_packet(store_pkt, &self.config);
 
                 drop(interconnect.events.send(EventMessage::FireCoreEvent(
-                    CoreContext::RtpPacket(InternalRtpPacket {
-                        packet,
-                        payload_offset: rtp_body_start,
-                        payload_end_pad: rtp_body_tail,
-                    }),
+                    CoreContext::RtpPacket(packet),
                 )));
             },
             DemuxedMut::Rtcp(mut rtcp) => {
@@ -348,4 +354,15 @@ pub(crate) async fn runner(
 #[inline]
 fn rtp_valid(packet: &RtpPacket<'_>) -> bool {
     packet.get_version() == RTP_VERSION && packet.get_payload_type() == RTP_PROFILE_TYPE
+}
+
+// Validate before slicing the transport payload. The RTP padding count includes
+// its own byte and cannot extend into the extension or the packet header.
+fn validated_tail(payload: &[u8], start: usize, tail: usize, padded: bool) -> Option<usize> {
+    let body = payload.get(start..payload.len().checked_sub(tail)?)?;
+    if !padded {
+        return Some(tail);
+    }
+    let padding = usize::from(*body.last()?);
+    (1..=body.len()).contains(&padding).then_some(tail + padding)
 }
