@@ -703,6 +703,12 @@ async fn intend_channel(
     }
 }
 
+// Time the driver handshake as well as the gateway request. Do not attach
+// Discord identifiers, connection details or raw driver errors to the span.
+#[tracing::instrument(name = "voice.join", skip_all, fields(
+    trigger = %connection.operation.trigger,
+    outcome = tracing::field::Empty,
+))]
 async fn issue_join(
     connection: &ConnectionContext<'_>,
     call: &Arc<tokio::sync::Mutex<songbird::Call>>,
@@ -718,9 +724,10 @@ async fn issue_join(
     if let Some(rt) = runtime
         && !owns_call(pool, rt, guild_id).await
     {
+        tracing::Span::current().record("outcome", "lease_lost");
         return Err("lost voice lease before join".into());
     }
-    tokio::time::timeout(std::time::Duration::from_secs(40), async {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(40), async {
         intend_channel(&ctx.data, guild_id, Some(channel_id)).await;
         let join = {
             let mut handler = call.lock().await;
@@ -748,8 +755,14 @@ async fn issue_join(
         }
         Ok(())
     })
-    .await
-    .map_err(|_| "voice join timed out".to_string())?
+    .await;
+    let outcome = match &result {
+        Ok(Ok(())) => "connected",
+        Ok(Err(_)) => "failed",
+        Err(_) => "timeout",
+    };
+    tracing::Span::current().record("outcome", outcome);
+    result.map_err(|_| "voice join timed out".to_string())?
 }
 
 async fn update_lease_after_handoff(
