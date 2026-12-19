@@ -321,22 +321,27 @@ pub async fn play_clip(
 
     // Route to the instance that owns this guild's voice connection, which during a
     // blue/green drain is the old instance rather than the active one.
-    let target_address =
-        crate::fbi_agent_registry::agent_address_for_guild(pool.get_ref(), &registry, guild_id)
-            .await?;
+    let target_address = crate::server_timing::measure(
+        "jam_owner",
+        crate::fbi_agent_registry::agent_address_for_guild(pool.get_ref(), &registry, guild_id),
+    )
+    .await?;
     // The registry may name a different generation. Only dial the resolved
     // owner and let the next request resolve a replacement after lease expiry.
-    let connected = grpc_client::connect_jammer(target_address.clone())
-        .await
-        .map_err(|e| {
-            grpc_client::record_failure("jammer_connect");
-            error!(grpc_address=%target_address, "Failed to connect to Jammer gRPC service: {}",e);
-            AppError::BotUnavailable(e.to_string())
-        })?;
+    let connected = crate::server_timing::measure(
+        "jam_connect",
+        grpc_client::connect_jammer(target_address.clone()),
+    )
+    .await
+    .map_err(|e| {
+        grpc_client::record_failure("jammer_connect");
+        error!(grpc_address=%target_address, "Failed to connect to Jammer gRPC service: {}",e);
+        AppError::BotUnavailable(e.to_string())
+    })?;
     let (grpc_address, mut client) = connected;
 
     let started = std::time::Instant::now();
-    let response = client.jam_it(request).await;
+    let response = crate::server_timing::measure("jam_play", client.jam_it(request)).await;
     grpc_client::record_jam_it(&response, started);
     let response = response
         .map_err(|e| {
