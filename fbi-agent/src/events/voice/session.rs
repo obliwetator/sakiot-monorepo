@@ -200,13 +200,16 @@ pub(crate) async fn teardown_voice_session_with_operation(
         None
     } else if had_call {
         intend_channel(data, guild_id, None).await;
-        manager.remove(guild_id).await.err().map(|err| {
-            warn!(
-                guild_id = guild_id.get(),
-                "Songbird remove failed during voice teardown: {}", err
-            );
-            err.to_string()
-        })
+        remove_voice_call(&manager, guild_id, "teardown")
+            .await
+            .err()
+            .map(|err| {
+                warn!(
+                    guild_id = guild_id.get(),
+                    "Songbird remove failed during voice teardown: {}", err
+                );
+                err.to_string()
+            })
     } else {
         None
     };
@@ -786,6 +789,20 @@ async fn update_lease_after_handoff(
     }
 }
 
+// Trace actual gateway leaves, avoiding idle guild reconciliation checks.
+#[tracing::instrument(name = "voice.disconnect", skip(manager, guild_id), fields(
+    success = tracing::field::Empty,
+))]
+async fn remove_voice_call(
+    manager: &songbird::Songbird,
+    guild_id: GuildId,
+    reason: &'static str,
+) -> songbird::error::JoinResult<()> {
+    let result = manager.remove(guild_id).await;
+    tracing::Span::current().record("success", result.is_ok());
+    result
+}
+
 async fn cleanup_failed_join(
     data: &Arc<RwLock<TypeMap>>,
     manager: &Arc<songbird::Songbird>,
@@ -799,7 +816,7 @@ async fn cleanup_failed_join(
         && !owns_call(pool, rt, guild_id).await
     {
         manager.forget_local(guild_id.into(), &call);
-    } else if let Err(remove_err) = manager.remove(guild_id).await {
+    } else if let Err(remove_err) = remove_voice_call(manager, guild_id, "join_failed").await {
         error!("failed to clean up failed voice join: {}", remove_err);
     }
     if !current_channel_is_some(manager.get(guild_id)).await {
