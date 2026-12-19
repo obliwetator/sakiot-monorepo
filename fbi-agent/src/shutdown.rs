@@ -265,6 +265,36 @@ fn count_connected_channels<T>(channels: impl IntoIterator<Item = Option<T>>) ->
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::runtime::{BotRole, RuntimeConfig, RuntimeState};
+
+    #[tokio::test]
+    async fn pending_join_holds_drain_until_the_configured_deadline() {
+        let runtime = RuntimeState::new(RuntimeConfig {
+            instance_id: "drainer".into(),
+            grpc_address: None,
+            initial_role: BotRole::Active,
+            drain_timeout: Duration::from_secs(1),
+            pod_name: Some("drainer".into()),
+            release_id: None,
+            image_revision: None,
+        });
+        runtime.activate_for_test();
+        let joining = runtime.begin_join(serenity::all::GuildId::new(1)).unwrap();
+        runtime.start_drain(true);
+        let data = Arc::new(RwLock::new(TypeMap::new()));
+        let (_tx, mut rx) = watch::channel(false);
+        assert!(matches!(
+            wait_for_drain(&runtime, &data, &mut rx).await.unwrap(),
+            DrainWait::TimedOut
+        ));
+        drop(joining);
+        assert!(matches!(
+            wait_for_drain(&runtime, &data, &mut rx).await.unwrap(),
+            DrainWait::Complete
+        ));
+    }
+
     #[test]
     fn disconnected_calls_do_not_count_toward_drain() {
         let channels = [Some(10_u64), None, Some(20_u64), None];

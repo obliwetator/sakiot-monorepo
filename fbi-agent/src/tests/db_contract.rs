@@ -2015,6 +2015,84 @@ async fn a_warming_pod_yields_to_legacy_until_the_last_incumbent_drains(
 }
 
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn restarts_cannot_borrow_warmup_or_reassign_a_live_call(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::runtime::*;
+    use tokio::time::Instant;
+
+    let a = connected_pod("incumbent");
+    let first = GuildId::new(1);
+    let second = GuildId::new(2);
+    let channel = ChannelId::new(10);
+    heartbeat(&pool, &a, true, &[]).await?;
+    assert_eq!(
+        claim_voice_session(&pool, &a, first, channel).await?,
+        VoiceLeaseClaim::Claimed
+    );
+
+    // Drive the application's warm-up clock independently of PostgreSQL.
+    // Each crash leaves the previous process's row behind.
+    for incarnation in ["candidate-1", "candidate-2"] {
+        let b = connected_pod(incarnation);
+        upsert_instance(&pool, &b).await?;
+        let start = Instant::now();
+        for second_tick in (0..120).step_by(10).chain([119]) {
+            let now = start + Duration::from_secs(second_tick);
+            assert!(!b.admission().check(now, true, true));
+            if second_tick == 60 {
+                assert_eq!(
+                    claim_voice_session(&pool, &b, second, channel).await?,
+                    VoiceLeaseClaim::Closed
+                );
+                if incarnation == "candidate-1" {
+                    assert_eq!(
+                        claim_voice_session(&pool, &a, second, channel).await?,
+                        VoiceLeaseClaim::Claimed
+                    );
+                }
+            }
+        }
+        assert!(!claim_interaction(&pool, &b, None, 100).await?);
+    }
+    let ready = connected_pod("candidate-3");
+    let start = Instant::now() - Duration::from_secs(120);
+    for tick in (0..120).step_by(10) {
+        assert!(
+            !ready
+                .admission()
+                .check(start + Duration::from_secs(tick), true, true)
+        );
+    }
+    heartbeat(&pool, &ready, true, &[]).await?;
+    assert!(ready.admits_work());
+    // Crash during overlap, then expire just this process's heartbeat.
+    drop(ready);
+    sqlx::query("UPDATE bot_instances SET heartbeat_at=now()-interval '121 seconds' WHERE instance_id='candidate-3'")
+        .execute(&pool).await?;
+    let restarted = connected_pod("candidate-4");
+    heartbeat(&pool, &restarted, true, &[]).await?;
+    assert!(!restarted.admits_work());
+    for guild in [first, second] {
+        assert_eq!(
+            active_lease_owner(&pool, guild).await?.as_deref(),
+            Some("incumbent")
+        );
+    }
+    a.start_drain(true);
+    heartbeat(&pool, &a, true, &[1, 2]).await?;
+    heartbeat(&pool, &restarted, true, &[]).await?;
+    assert!(restarted.maintains_caches());
+    a.gateway(false);
+    a.gateway(true);
+    heartbeat(&pool, &a, true, &[1, 2]).await?;
+    assert!(!a.maintains_caches());
+    assert!(!claim_interaction(&pool, &restarted, Some(first), 101).await?);
+    assert!(claim_interaction(&pool, &a, Some(first), 101).await?);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
 async fn duplicate_discord_delivery_has_one_attempt_even_if_the_winner_crashes(
     pool: PgPool,
 ) -> Result<(), Box<dyn std::error::Error>> {
