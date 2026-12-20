@@ -134,7 +134,11 @@ pub async fn session_live_playlist(
     let (session_id, audio_file_id) = path.into_inner();
     require_session_access(&pool, session_id, token.viewer()).await?;
     let fragment = load_fragment(&pool, session_id, audio_file_id).await?;
-    playlist_response(&indexes, &pool, &fragment_key(&fragment), query.delta()).await
+    crate::server_timing::measure(
+        "hls_playlist",
+        playlist_response(&indexes, &pool, &fragment_key(&fragment), query.delta()),
+    )
+    .await
 }
 
 #[utoipa::path(
