@@ -116,6 +116,8 @@ enum DrainWait {
     Cancelled,
 }
 
+// One span per drain, including the time spent waiting for ongoing calls.
+#[tracing::instrument(name = "voice.drain", skip_all, fields(outcome = tracing::field::Empty))]
 async fn wait_for_drain(
     runtime: &crate::runtime::RuntimeState,
     data: &Arc<RwLock<TypeMap>>,
@@ -129,21 +131,25 @@ async fn wait_for_drain(
 
     loop {
         if !runtime.is_draining() || !runtime.shutdown_when_empty() {
+            tracing::Span::current().record("outcome", "resumed");
             return Ok(DrainWait::DrainCancelled);
         }
         if runtime.force_shutdown_requested() {
+            tracing::Span::current().record("outcome", "forced");
             warn!("force shutdown requested; bypassing drain wait");
             return Ok(DrainWait::Forced);
         }
 
         let active = active_voice_connection_count(data).await;
         if active == 0 && runtime.joins.is_empty() {
+            tracing::Span::current().record("outcome", "complete");
             info!("drain complete; requesting runtime shutdown");
             return Ok(DrainWait::Complete);
         }
         if let Some(deadline) = deadline
             && tokio::time::Instant::now() >= deadline
         {
+            tracing::Span::current().record("outcome", "timeout");
             warn!(active_voice_connections = active, "drain timeout reached");
             return Ok(DrainWait::TimedOut);
         }
@@ -153,9 +159,11 @@ async fn wait_for_drain(
             () = runtime.changed() => {}
             changed = shutdown_rx.changed() => {
                 if changed.is_err() {
+                    tracing::Span::current().record("outcome", "channel_closed");
                     return Err(ShutdownMonitorError::ShutdownChannelClosed);
                 }
                 if *shutdown_rx.borrow() {
+                    tracing::Span::current().record("outcome", "cancelled");
                     return Ok(DrainWait::Cancelled);
                 }
             }
