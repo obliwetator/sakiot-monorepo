@@ -651,3 +651,63 @@ fn a_mix_without_some_tracks_is_cached_apart_by_what_it_leaves_out() {
     assert_ne!(without(&[7, 3]), without(&[7]));
     assert_ne!(without(&[7]), full);
 }
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn restart_gap_is_shared_by_the_manifest_download_and_mix(
+    pool: sqlx::PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::audio::sessions::{PartKind, build_manifest, timeline_layout};
+    use crate::permissions::GuildAccess;
+    use sakiot_permissions::Viewer;
+
+    let access = session_access("finalized");
+    sqlx::raw_sql(
+        "INSERT INTO recording_sessions
+            (id,guild_id,user_id,starting_channel_id,current_channel_id,state,started_at,ended_at)
+         VALUES (1,2,3,4,4,'finalized',to_timestamp(1),to_timestamp(9));
+         INSERT INTO audio_files
+            (file_name,guild_id,channel_id,user_id,year,month,start_ts,end_ts,recording_session_id,segment_index,reaped)
+         VALUES ('before',2,4,3,2026,12,1000,3000,1,0,true),
+                ('after',2,4,3,2026,12,6000,9000,1,1,false);
+         INSERT INTO recording_gaps (recording_session_id,started_at,ended_at,reason,from_channel_id,to_channel_id)
+         VALUES (1,to_timestamp(3),to_timestamp(6),'restart',4,4);
+         INSERT INTO recording_session_events (recording_session_id,occurred_at,event_type,details)
+         VALUES (1,to_timestamp(3),'recording_restart',jsonb_build_object('duration_ms',3000));"
+    ).execute(&pool).await?;
+    let guild = GuildAccess::load(
+        &pool,
+        2,
+        Viewer {
+            user_id: 3,
+            dev: false,
+        },
+        None,
+    )
+    .await?;
+    let pool = web::Data::new(pool);
+    let manifest = build_manifest(&pool, access.clone()).await?;
+    assert_eq!(manifest.segments.len(), 3);
+    let gap = &manifest.segments[1];
+    assert_eq!(gap.kind, "silence");
+    assert_eq!(gap.reason.as_deref(), Some("restart"));
+    assert_eq!((gap.start_ms, gap.end_ms), (2000, 5000));
+    assert_eq!(manifest.events.len(), 1);
+    assert_eq!(manifest.events[0].event_type, "recording_restart");
+    assert_eq!(manifest.events[0].offset_ms, 2000);
+    assert_eq!(manifest.events[0].details["duration_ms"], 3000);
+    let parts = timeline_layout(&pool, &access).await?;
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(parts[1].kind, PartKind::Silence));
+    assert_eq!((parts[1].start_ms, parts[1].end_ms), (3000, 6000));
+    for scope in [
+        ChannelMixScope::SelectedSession,
+        ChannelMixScope::AllRecordings,
+    ] {
+        let plan = build_mix_plan(&pool, &access, &guild, scope).await?;
+        assert_eq!(plan.duration_ms, 8000);
+        assert_eq!(plan.sources.len(), 2);
+        assert_eq!(plan.sources[0].delay_ms, 0);
+        assert_eq!(plan.sources[1].delay_ms, 5000);
+    }
+    Ok(())
+}

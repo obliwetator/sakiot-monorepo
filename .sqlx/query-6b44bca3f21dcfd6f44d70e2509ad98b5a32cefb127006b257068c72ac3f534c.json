@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recording_sessions SET state='finalized', owner_instance_id=NULL,\n                    ended_at=to_timestamp($2::double precision / 1000), end_reason='owner_lost',\n                    updated_at=now() WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b44bca3f21dcfd6f44d70e2509ad98b5a32cefb127006b257068c72ac3f534c"
+}

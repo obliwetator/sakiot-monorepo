@@ -216,3 +216,37 @@ describe("formatTimelineOffset", () => {
 		);
 	});
 });
+
+it("renders a restart as one measured recording interruption", () => {
+	const restart = event("recording_restart", 12000, {
+		source: "recording",
+		details: { duration_ms: 62512 },
+	});
+	const model = buildEventTimelineModel([restart], 90000);
+	expect(model.totalEvents).toBe(1);
+	expect(model.lanes[0]?.id).toBe("recording");
+	expect(model.lanes[0]?.points).toHaveLength(0);
+	expect(model.lanes[0]?.intervals).toHaveLength(1);
+	expect(model.lanes[0]?.intervals[0]).toMatchObject({
+		label: "Recording interrupted by restart",
+		startMs: 12000,
+		endMs: 74512,
+	});
+	expect(
+		buildEventTimelineModel([restart], 20000).lanes[0]?.intervals[0],
+	).toMatchObject({
+		endMs: 20000,
+		endsAtBoundary: true,
+	});
+});
+
+it("keeps a restart with invalid timing as a point", () => {
+	const model = buildEventTimelineModel(
+		[event("recording_restart", 3000, { details: { duration_ms: -10 } })],
+		9000,
+	);
+	expect(model.lanes[0]?.intervals).toHaveLength(0);
+	expect(model.lanes[0]?.points[0]?.label).toBe(
+		"Recording interrupted by restart",
+	);
+});

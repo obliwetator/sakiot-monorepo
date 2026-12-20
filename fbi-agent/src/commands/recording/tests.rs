@@ -279,11 +279,13 @@ async fn recorded_guilds_are_only_those_with_the_users_own_recordings(
     let owner = RecordingOwner {
         instance_id: "test",
         recorder_id: "test-recorder",
+        voice_session_hash: None,
     };
     create_fragment_in(&pool, 1, 3, 7, chrono::Utc::now(), owner, root.path()).await?;
     let owner = RecordingOwner {
         instance_id: "test",
         recorder_id: "test-recorder",
+        voice_session_hash: None,
     };
     create_fragment_in(&pool, 2, 3, 8, chrono::Utc::now(), owner, root.path()).await?;
 

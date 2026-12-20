@@ -6,6 +6,7 @@ use std::{collections::HashMap, fs::File, io::BufWriter, sync::atomic::Ordering}
 
 use sakiot_peaks::FramePeak;
 use serenity::model::{guild::Member, id::UserId};
+use sha2::{Digest, Sha256};
 use tracing::{debug, error, info, warn};
 
 use super::{RecorderActor, VoicePacket, timestamp};
@@ -497,6 +498,22 @@ impl RecorderActor {
         now: chrono::DateTime<chrono::Utc>,
         user_id: u64,
     ) -> crate::database::DbResult<crate::database::recordings::RecordingHandle> {
+        // Snapshot the participant's connection, never the bot's. A different
+        // visit to the same channel must not reopen a previous recording.
+        let voice_session_hash = self.env.cache.guild(self.guild_id).and_then(|guild| {
+            let state = guild.voice_states.get(&UserId::new(user_id))?;
+            if state.channel_id != Some(self.channel_id) || state.session_id.is_empty() {
+                return None;
+            }
+            Some(
+                Sha256::new()
+                    .chain_update(self.guild_id.get().to_be_bytes())
+                    .chain_update(user_id.to_be_bytes())
+                    .chain_update(state.session_id.as_bytes())
+                    .finalize()
+                    .into(),
+            )
+        });
         match crate::database::recordings::create_recording(
             &self.pool,
             self.guild_id.to_i64(),
@@ -506,6 +523,7 @@ impl RecorderActor {
             crate::database::recordings::RecordingOwner {
                 instance_id: &self.recording_owner_instance_id,
                 recorder_id: &self.recorder_id,
+                voice_session_hash,
             },
         )
         .await

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE audio_files SET end_ts=$2, reaped=reaped OR end_ts IS NULL,\n                finalize_reason_id=CASE WHEN end_ts IS NULL THEN 3 ELSE finalize_reason_id END\n              WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c17ca522fd107ed653401ab89d1335fa8977a752e3bda31f03a794a74fbc4748"
+}

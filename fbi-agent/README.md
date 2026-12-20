@@ -92,3 +92,29 @@ release is enabled on boot.
   even while draining, until the new release claims them from a complete
   snapshot. A draining instance never claims, and a cancelled drain refreshes
   and reclaims every guild (`src/projections.rs`).
+
+## Recording continuity after a restart
+
+If a recorder exits mid-call, each participant's first new writer can append
+to their original session. The link, stamps and time offsets stay valid. The
+dashboard shows **Recording interrupted by restart** over the gap. Playback,
+downloads and mixes keep the elapsed time as silence. Audio sent while no
+recorder was listening cannot be recovered.
+
+Apply the additive `20261220000000` migration before deploying the bot.
+Each new fragment stores a SHA-256 digest of the guild, participant and
+Discord voice session ID. The raw voice session ID stays in the bot. Older
+fragments have no digest and cannot establish continuity across a restart.
+
+The bot checks the current voice lease, channel exclusions and user opt-out
+before opening a fragment. Restart recovery requires the latest interrupted
+session, the same guild, participant, channel and voice connection, a readable
+local Ogg tail, and a positive gap of at most five minutes. The window allows
+for lease expiry and startup. A different connection or insufficient evidence
+keeps visits separate. Normal handoffs use their existing pending-session
+rules. Deleted sessions stay closed.
+
+The last complete Ogg page supplies the end of the recovered audio even if
+the writer died mid-page. The new fragment starts at its own timestamp. One
+`restart` gap and one `recording_restart` timeline event commit with it.
+The bot does not rewrite the original Ogg file.

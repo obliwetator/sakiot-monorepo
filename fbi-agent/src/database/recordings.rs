@@ -23,6 +23,7 @@ pub struct RecordingHandle {
 pub struct RecordingOwner<'a> {
     pub instance_id: &'a str,
     pub recorder_id: &'a str,
+    pub voice_session_hash: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

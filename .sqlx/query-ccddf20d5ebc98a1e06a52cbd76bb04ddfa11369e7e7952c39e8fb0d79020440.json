@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO recording_gaps\n            (recording_session_id, started_at, ended_at, reason, from_channel_id, to_channel_id)\n         VALUES ($1, to_timestamp($2::double precision / 1000),\n                 to_timestamp($3::double precision / 1000), 'restart', $4, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8",
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ccddf20d5ebc98a1e06a52cbd76bb04ddfa11369e7e7952c39e8fb0d79020440"
+}

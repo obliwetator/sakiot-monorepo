@@ -134,6 +134,7 @@ const LABELS: Record<string, string> = {
 	channel_join: "Joined channel",
 	channel_leave: "Left channel",
 	channel_switch: "Switched channel",
+	recording_restart: "Recording interrupted by restart",
 	recording_pause: "Recording paused",
 	recording_resume: "Recording resumed",
 	user_recording_pause: "User recording paused",
@@ -436,6 +437,36 @@ export function buildEventTimelineModel(
 	>();
 
 	for (const indexed of visible) {
+		// One durable event describes both boundaries, even when a restart
+		// prevented the old process from emitting a pause event.
+		if (indexed.type === "recording_restart") {
+			const { details, offset_ms: startMs } = indexed.event;
+			const length =
+				details && typeof details === "object" && "duration_ms" in details
+					? details.duration_ms
+					: null;
+			if (
+				typeof length === "number" &&
+				Number.isSafeInteger(length) &&
+				length > 0 &&
+				startMs < durationMs
+			) {
+				intervals.push({
+					kind: "interval",
+					id: `restart:${indexed.index}`,
+					laneId: "recording",
+					track: 0,
+					startMs,
+					endMs: Math.min(durationMs, startMs + length),
+					label: humanizeEventType(indexed.type),
+					color: palette.orange500,
+					startEvent: indexed.event,
+					startsAtBoundary: false,
+					endsAtBoundary: startMs + length > durationMs,
+				});
+				continue;
+			}
+		}
 		const transition = STATE_TRANSITIONS[indexed.type];
 		if (!transition) {
 			points.push(createPoint(indexed));

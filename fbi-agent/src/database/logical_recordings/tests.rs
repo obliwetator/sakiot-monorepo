@@ -9,6 +9,7 @@ use sqlx::PgPool;
 const TEST_OWNER: RecordingOwner<'static> = RecordingOwner {
     instance_id: "test",
     recorder_id: "test-recorder",
+    voice_session_hash: None,
 };
 
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
@@ -80,6 +81,7 @@ async fn excluded_channel_cannot_resume_pending_session(pool: PgPool) -> Result<
         RecordingOwner {
             instance_id: owner,
             recorder_id: "test-recorder",
+            voice_session_hash: None,
         },
         root.path(),
     )

@@ -263,6 +263,7 @@ function silentWav(seconds = 1): Buffer {
 }
 
 interface MockAudioOptions {
+	restartGap?: boolean;
 	/** Serve a finished silence-free render plus decodable audio bytes. */
 	silenceFreeReady?: boolean;
 	/**
@@ -558,6 +559,16 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 				duration_ms: 30_000,
 				ended_at_ms: 1_786_460_430_000,
 				events: [
+					...(options.restartGap
+						? [
+								{
+									event_type: "recording_restart",
+									offset_ms: 12000,
+									source: "recording",
+									details: { duration_ms: 6000 },
+								},
+							]
+						: []),
 					{
 						details: { reason: "test" },
 						event_type: "server_mute",
@@ -596,6 +607,16 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 						segment_index: 0,
 						start_ms: 0,
 					},
+					...(options.restartGap
+						? [
+								{
+									kind: "silence",
+									reason: "restart",
+									start_ms: 12000,
+									end_ms: 18000,
+								},
+							]
+						: []),
 					{
 						audio_file_id: "physical-2",
 						channel_id: "voice-123",
@@ -604,7 +625,7 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 						kind: "file",
 						media_url: "/media/physical-2.ogg",
 						segment_index: 1,
-						start_ms: 12_000,
+						start_ms: options.restartGap ? 18_000 : 12_000,
 					},
 				],
 				started_at_ms: 1_786_460_400_000,
@@ -736,7 +757,10 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 			});
 			return;
 		}
-		if (options.silenceFreeReady && path.startsWith("/media/")) {
+		if (
+			(options.silenceFreeReady || options.restartGap) &&
+			path.startsWith("/media/")
+		) {
 			await route.fulfill({
 				status: 200,
 				headers: {
@@ -1571,4 +1595,24 @@ test("a live session keeps loading new audio while realtime is connected", async
 	await expect
 		.poll(() => manifestLoads, { timeout: 8_000 })
 		.toBeGreaterThan(before);
+});
+
+test("the restart gap has a single seekable interval on the original session", async ({
+	page,
+}) => {
+	await mockAudioApi(page, { restartGap: true, mediaSeconds: 30 });
+	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
+	await page.getByRole("button", { name: /Event timeline/ }).click();
+	const interruption = page.getByRole("button", {
+		name: "Recording interrupted by restart, 00:00:12 to 00:00:18",
+	});
+	await expect(interruption).toHaveCount(1);
+	await expect(interruption).toBeVisible();
+	await interruption.click();
+	const panel = page.getByRole("tabpanel", { name: "Normal", exact: true });
+	const position = panel.getByText(/^Recording \d/);
+	await expect(position).toHaveText(/^Recording 00:1[45] /);
+	await panel.getByRole("button", { name: "Play", exact: true }).click();
+	await expect(position).toHaveText(/^Recording 00:(19|2\d) /);
+	await expect(page).toHaveURL(new RegExp(`/audio/session/${SESSION_ID}`));
 });

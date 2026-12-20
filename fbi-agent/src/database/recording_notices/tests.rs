@@ -7,6 +7,7 @@ use sqlx::PgPool;
 const TEST_OWNER: RecordingOwner<'static> = RecordingOwner {
     instance_id: "test",
     recorder_id: "test-recorder",
+    voice_session_hash: None,
 };
 
 async fn register_owner(pool: &PgPool) -> Result<(), sqlx::Error> {

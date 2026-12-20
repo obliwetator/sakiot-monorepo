@@ -106,6 +106,7 @@ async fn recording_create_heartbeat_finalize_uses_audio_file_id(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &format!("{owner}-recorder"),
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -186,6 +187,7 @@ async fn stamp_creation_persists_fragment_and_logical_session(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &format!("{owner}-recorder"),
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -250,6 +252,7 @@ async fn logical_recording_resumes_with_one_gap_and_next_fragment(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &format!("{owner}-recorder"),
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -305,6 +308,7 @@ async fn logical_recording_resumes_with_one_gap_and_next_fragment(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &format!("{owner}-recorder"),
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -373,6 +377,7 @@ async fn unavailable_grace_expiry_ends_at_departure_without_silence(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &format!("{owner}-recorder"),
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -1821,6 +1826,7 @@ async fn a_recording_is_live_only_while_its_recorder_heartbeats(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &recorder,
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -1868,6 +1874,7 @@ async fn a_restarted_process_does_not_keep_its_predecessors_recordings_live(
         recordings::RecordingOwner {
             instance_id: &owner,
             recorder_id: &crashed,
+            voice_session_hash: None,
         },
         temporary.path(),
     )
@@ -1947,6 +1954,7 @@ async fn a_live_loadtest_agent_cannot_delay_cold_start_or_become_leader(
         recordings::RecordingOwner {
             instance_id: fixture,
             recorder_id: "synthetic-recorder",
+            voice_session_hash: None,
         },
         temp.path(),
     )
@@ -2150,6 +2158,7 @@ async fn only_confirmed_calls_renew_and_a_stale_recorder_cannot_resume_or_finali
             recordings::RecordingOwner {
                 instance_id: "a",
                 recorder_id: "recorder-a",
+                voice_session_hash: None,
             },
             temp.path(),
         )
@@ -2261,3 +2270,5 @@ async fn simultaneous_cold_starts_admit_one_pod_and_warm_the_other(
     assert!(!waiting.admits_work());
     Ok(())
 }
+
+mod restart;

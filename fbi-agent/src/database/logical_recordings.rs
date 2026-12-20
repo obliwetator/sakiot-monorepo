@@ -9,6 +9,7 @@ use crate::database::{DbError, DbResult};
 
 mod pending;
 mod recovery;
+mod restart;
 mod rows;
 
 pub use pending::*;
@@ -134,6 +135,7 @@ pub async fn create_fragment_in(
     let RecordingOwner {
         instance_id: owner_instance_id,
         recorder_id,
+        voice_session_hash,
     } = owner;
     let now_ms = now.timestamp_millis();
     let mut tx = pool.begin().await?;
@@ -159,6 +161,17 @@ pub async fn create_fragment_in(
     crate::database::recording_notices::queue(&mut *tx, guild_id, channel_id, user_id).await?;
     lock_user_session(&mut tx, guild_id, user_id).await?;
     expire_user_pending_in_tx(&mut tx, guild_id, user_id, now_ms).await?;
+
+    restart::recover_interruption(
+        &mut tx,
+        guild_id,
+        channel_id,
+        user_id,
+        now_ms,
+        owner,
+        recording_root,
+    )
+    .await?;
 
     let mut session = select_open_session(&mut tx, guild_id, user_id).await?;
     if session.as_ref().is_some_and(|row| row.state == "pending") {
@@ -232,9 +245,9 @@ pub async fn create_fragment_in(
         "INSERT INTO audio_files
             (file_name, guild_id, channel_id, user_id, year, month, start_ts, end_ts,
              recording_owner_instance_id, recorder_id,
-             recording_session_id, segment_index)
+             recording_session_id, segment_index, voice_session_hash)
          VALUES
-            ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11)
+            ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11, $12)
          RETURNING id",
         file_name,
         guild_id,
@@ -246,7 +259,8 @@ pub async fn create_fragment_in(
         owner_instance_id,
         recorder_id,
         session.id,
-        segment_index
+        segment_index,
+        voice_session_hash.as_ref().map(|hash| hash.as_slice())
     )
     .fetch_one(&mut *tx)
     .await?;

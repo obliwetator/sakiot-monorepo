@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recording_sessions SET state='active', ended_at=NULL, end_reason=NULL,\n            owner_instance_id=$2, next_fragment_start_at=NULL, updated_at=now() WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f35fd06c1411f98f33434b3163d74043a53e1b51eaa614e20964c74c9418dbe0"
+}

@@ -496,6 +496,7 @@ async fn opting_out_mid_session_closes_the_writer(pool: PgPool) {
         crate::database::recordings::RecordingOwner {
             instance_id: "test-instance",
             recorder_id: "test-recorder",
+            voice_session_hash: None,
         },
         root.path(),
     )
@@ -573,6 +574,7 @@ async fn open_tracked_recording(
         crate::database::recordings::RecordingOwner {
             instance_id: "test-instance",
             recorder_id: "test-recorder",
+            voice_session_hash: None,
         },
         root,
     )
