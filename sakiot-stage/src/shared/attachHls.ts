@@ -98,7 +98,20 @@ export async function attachHlsAudio(options: {
 		return { kind: "unsupported", hls: null };
 	}
 
+	// Staging's web replacement took 12 s. Keep the player alive through
+	// transient 5xx responses instead of falling back to a login refresh
+	// on the same unavailable server. Preserve hls.js's HTTP status rules.
+	const playlist = HlsClass.DefaultConfig.playlistLoadPolicy.default;
 	const hls = new HlsClass({
+		playlistLoadPolicy: {
+			default: {
+				...playlist,
+				errorRetry: playlist.errorRetry && {
+					...playlist.errorRetry,
+					maxNumRetry: 5,
+				},
+			},
+		},
 		xhrSetup: (request) => {
 			request.withCredentials = true;
 		},

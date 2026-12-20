@@ -287,6 +287,7 @@ interface MockAudioOptions {
 	 */
 	liveFragment?: {
 		listedSeconds: () => number;
+		playlistUnavailable?: () => boolean;
 		servedPlaylists?: ("full" | "delta")[];
 	};
 }
@@ -514,6 +515,10 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 			return;
 		}
 		if (options.liveFragment && path === LIVE_PLAYLIST_PATH) {
+			if (options.liveFragment.playlistUnavailable?.()) {
+				await route.fulfill({ status: 502, headers: corsHeaders });
+				return;
+			}
 			const listedSeconds = options.liveFragment.listedSeconds();
 			// The server answers a delta request with a delta update. Only the
 			// whole fragment's is in the fixture; a full playlist is also a
@@ -1425,6 +1430,43 @@ test("a seek deep into a live recording plays there at once", async ({
 	// hls.js keeps the playlist current with the server's delta updates.
 	await expect.poll(() => servedPlaylists.includes("delta")).toBe(true);
 	await expect.poll(playingAt).toBeGreaterThan(102);
+});
+
+test("live playback resumes after a web rollout without refreshing", async ({
+	page,
+	consoleAudit,
+}) => {
+	// The staging web restart returned 502 for about 12 seconds. The
+	// playlist retries at 1, 3, 7 and 15 s must outlast our 8 s buffer.
+	consoleAudit.allow(/502 .* @ .*\/live\/1\/playlist\.m3u8/);
+	let failures = 0;
+	let started = false;
+	await probeLivePlayback(page);
+	await mockAudioApi(page, {
+		liveFragment: {
+			listedSeconds: () => (failures === 4 ? LIVE_FRAGMENT_SECONDS : 8),
+			playlistUnavailable: () => {
+				if (!started || failures === 4) return false;
+				failures++;
+				return true;
+			},
+		},
+	});
+	// Refreshing the login cannot help while the same web service is down.
+	await page.route(`${API_ORIGIN}/api/refresh`, (route) =>
+		route.fulfill({ status: 502, headers: corsHeaders }),
+	);
+	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
+	await page
+		.getByRole("tabpanel", { name: "Normal", exact: true })
+		.getByRole("button", { name: "Play", exact: true })
+		.click();
+	await expect.poll(() => livePlayingAt(page)).toBeGreaterThan(0);
+	started = true;
+	await expect.poll(() => failures, { timeout: 14_000 }).toBe(4);
+	await expect
+		.poll(() => livePlayingAt(page), { timeout: 14_000 })
+		.toBeGreaterThan(9);
 });
 
 test("a live channel mix source sits out until its playlist reaches the playhead", async ({
