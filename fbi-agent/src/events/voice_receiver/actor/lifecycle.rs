@@ -416,6 +416,10 @@ impl RecorderActor {
         }
     }
 
+    #[tracing::instrument(name = "voice.recording.finalize", skip_all, fields(
+        writer_ok = tracing::field::Empty,
+        row_ok = tracing::field::Empty,
+    ))]
     pub(super) async fn finalize_recording(
         &mut self,
         ssrc: u32,
@@ -426,6 +430,7 @@ impl RecorderActor {
         let finalize_started = std::time::Instant::now();
         let mut finalize_reason = finalize_reason(event_type);
         let finished = recording.writer.finish();
+        tracing::Span::current().record("writer_ok", finished.is_ok());
         report_peaks_failure(&self.metrics, &mut recording.writer, &recording.file_name);
         if let Err(err) = finished {
             error!("Failed to finalize writer for ssrc {}: {}", ssrc, err);
@@ -456,15 +461,16 @@ impl RecorderActor {
         let user_id = recording.user_id;
         let rec_ssrc = recording.ssrc;
 
-        if let Err(err) = crate::database::recordings::finalize_recording(
+        let result = crate::database::recordings::finalize_recording(
             &self.pool,
             audio_file_id,
             &self.recording_owner_instance_id,
             time_elapsed,
             finalize_reason.id(),
         )
-        .await
-        {
+        .await;
+        tracing::Span::current().record("row_ok", result.is_ok());
+        if let Err(err) = result {
             error!(
                 file_name,
                 audio_file_id, "failed to finalize recording row: {}", err
