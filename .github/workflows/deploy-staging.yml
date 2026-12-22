@@ -185,6 +185,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.release-candidate.outputs.tag }}
           RUNTIME: ${{ needs.release-candidate.outputs.runtime }}
+          PRODUCTION_RUNTIME: ${{ vars.PRODUCTION_RUNTIME || 'systemd' }}
           VERIFIED_SHA: ${{ needs.deploy-cluster.outputs.verified_sha }}
           STAGING_VERSION_URL: https://staging.patrykstyla.com/version.json
           GH_TOKEN: ${{ github.token }}
@@ -194,11 +195,15 @@ jobs:
           git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null \
             && { echo "error: tag ${RELEASE_TAG} already exists"; exit 1; }
 
+          case "${PRODUCTION_RUNTIME:-systemd}" in
+            systemd) ;;
+            k3s) [[ "$RUNTIME" == k3s ]] ;;
+            *) echo "Production paused or invalid runtime, leaving tag uncreated"; exit 1 ;;
+          esac
           if [[ "$RUNTIME" == k3s ]]; then
             [[ "$VERIFIED_SHA" == "$GITHUB_SHA" ]]
             [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
-            # During Phase 5 the production engine still builds a validated
-            # tag on the host and the release workflow repeats full CI.
+            # Both k3s promotion and the temporary host build repeat full CI.
             promoted=false
           else
             [[ "$RUNTIME" == systemd ]]

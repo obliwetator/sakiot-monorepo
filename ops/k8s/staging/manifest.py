@@ -20,14 +20,17 @@ def templates():
     root = HERE.parent
     files = [HERE / name for name in ("manifest.py", "staging.py", "nginx.conf")]
     files += [root / name for name in ("shadow/shadow.py", "preview/assets.py",
-                                       "preview/resources.py", "preview/preview.py")]
+                                       "preview/resources.py", "preview/preview.py", "preview/admission.py")]
     for base in (HERE / "base", root / "preview/base"):
         files.extend(sorted(base.glob("*.yaml")))
     return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in files)).hexdigest()
 
 
 def validate(release, *, historical=False):
-    if set(release) != {"sha", "images", "revisions", "migrations", "version", "templates", "build"}:
+    if "production" in release:
+        if not re.fullmatch("[0-9a-f]{64}", release["production"]):
+            raise ValueError("invalid promotion digest")
+    if set(release) - {"production"} != {"sha", "images", "revisions", "migrations", "version", "templates", "build"}:
         raise ValueError("unexpected staging release fields")
     if (not re.fullmatch("[a-f0-9]{64}", release["templates"])
             or (not historical and release["templates"] != templates())
@@ -47,6 +50,24 @@ def validate(release, *, historical=False):
     return release
 
 
+def production(data, stage, renderer):
+    prod = data["environments"]["production"]
+    parts = prod["components"]
+    if (prod["revision"] != stage["sha"] or prod["version"] != stage["version"]
+            or prod["migrations"] != data["environments"]["staging"]["migrations"]):
+        raise ValueError("no matching production build")
+    return dict(sha=stage["sha"], version=stage["version"], templates=renderer, build=stage["build"],
+                migrations=stage["migrations"], images={k: parts[k]["digest"] for k in COMPONENTS},
+                revisions={k: parts[k]["revision"] for k in COMPONENTS})
+
+
+def promotion_id(candidate):
+    # Bind all image digests, component revisions, schema and build ID. Each
+    # environment checks its own renderer separately against the installed tree.
+    payload = {k: v for k, v in candidate.items() if k != "templates"}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
 def select(data, sha, build):
     catalog.validate(data, REGISTRY)
     stage = data["environments"]["staging"]
@@ -54,9 +75,13 @@ def select(data, sha, build):
     if stage["revision"] != sha or len(ledger) != len(stage["migrations"]):
         raise ValueError("stale staging catalog or duplicate migration")
     parts = stage["components"]
-    return validate(dict(sha=sha, version=stage["version"], templates=templates(), build=build,
-                         migrations=ledger, images={k: parts[k]["digest"] for k in COMPONENTS},
-                         revisions={k: parts[k]["revision"] for k in COMPONENTS}))
+    result = validate(dict(sha=sha, version=stage["version"], templates=templates(), build=build,
+                           migrations=ledger, images={k: parts[k]["digest"] for k in COMPONENTS},
+                           revisions={k: parts[k]["revision"] for k in COMPONENTS}))
+
+    if data["environments"]["production"]["revision"] == sha:
+        result["production"] = promotion_id(production(data, result, result["templates"]))
+    return result
 
 
 if __name__ == "__main__":

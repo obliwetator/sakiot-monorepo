@@ -43,6 +43,8 @@ done
 : >"$trace"
 if RUNTIME=k3s VERIFIED_SHA=stale bash "$work/deploy-staging"; then exit 1; fi
 if RUNTIME=k3s MAIN_SHA=advanced bash "$work/deploy-staging"; then exit 1; fi
+if PRODUCTION_RUNTIME=paused RUNTIME=k3s bash "$work/deploy-staging" >/dev/null; then exit 1; fi
+if PRODUCTION_RUNTIME=k3s RUNTIME=systemd bash "$work/deploy-staging"; then exit 1; fi
 if RUNTIME=paused bash "$work/deploy-staging"; then exit 1; fi
 [[ ! -s $trace ]]
 

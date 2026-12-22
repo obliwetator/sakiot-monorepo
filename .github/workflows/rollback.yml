@@ -21,7 +21,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  invalid-target:
+    if: >-
+      (vars.PRODUCTION_RUNTIME != '' && vars.PRODUCTION_RUNTIME != 'systemd' && vars.PRODUCTION_RUNTIME != 'k3s') ||
+      (vars.PRODUCTION_RUNTIME == 'k3s' && (github.ref != 'refs/heads/main' || inputs.allow_schema_mismatch))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Reject paused production or unsupported operation
+        run: |
+          echo "Check PRODUCTION_RUNTIME, workflow ref and schema compatibility before retrying."
+          exit 1
+
+  rollback-cluster:
+    if: vars.PRODUCTION_RUNTIME == 'k3s' && github.ref == 'refs/heads/main' && !inputs.allow_schema_mismatch
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run verified production operation
+        env:
+          MODE: ${{ vars.PRODUCTION_RUNTIME || 'systemd' }}
+          OPERATION: rollback
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash ops/k8s/production/actions.sh
+
   rollback:
+    if: vars.PRODUCTION_RUNTIME == '' || vars.PRODUCTION_RUNTIME == 'systemd'
     runs-on: ubuntu-latest
     environment: production
     steps:

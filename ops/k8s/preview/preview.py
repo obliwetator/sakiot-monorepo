@@ -15,6 +15,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import resources as r
+import admission
 
 STATE = Path("/var/lib/sakiot-k3s-previews")
 CONFIG = Path("/etc/sakiot/k3s-preview")
@@ -174,6 +175,8 @@ class WebStack:
         self.check_route(release)
         self.task("commit", release, attempt)
 
+    dev_status = ("403",)
+
     def check_route(self, release):
         # Require the correct virtual host, certificate and both upstreams.
         curl = ["curl", "-sS", "--max-time", "8", "--max-filesize", "1048576",
@@ -183,7 +186,7 @@ class WebStack:
                 version = run([*curl, "-f", f"https://{self.host}/version.json"])
                 status = run([*curl, "-o", "/dev/null", "-w", "%{http_code}",
                               f"https://{self.host}/api/dev_login"])
-                if status == "403" and json.loads(version)["commitSha"] == release["revisions"]["frontend"]:
+                if status in self.dev_status and json.loads(version)["commitSha"] == release["revisions"]["frontend"]:
                     return
             except (RuntimeError, KeyError, ValueError, TypeError):
                 pass
@@ -290,7 +293,15 @@ class Slot(WebStack):
         # Count partially provisioned slots too. A retry owns its existing seat.
         reserved = {p.name for p in self.path.parent.glob(PREFIX + "*") if p.suffix != ".tmp"}
         count = len({n for n in managed if managed[n]} | reserved | {self.ns})
-        self.surge = preflight(count)
+        if admission.ACTIVE.exists():
+            if count != 1 or int((CONFIG / "slots").read_text()) != 1:
+                raise RuntimeError("production overlap requires one preview slot")
+            if shutil.disk_usage("/var/lib/rancher/k3s").free < 10 * 1024**3:
+                raise RuntimeError("insufficient preview disk space")
+            admission.admit(run, sql, STATE, self.ns)
+            self.surge = False
+        else:
+            self.surge = preflight(count)
         if not state:
             if sql(f"SELECT 1 FROM pg_database WHERE datname='{self.db}' UNION "
                    f"SELECT 1 FROM pg_roles WHERE rolname='{self.db}'"):

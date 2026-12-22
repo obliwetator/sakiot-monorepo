@@ -7,6 +7,7 @@ trap 'rm -rf "${temporary}"' EXIT
 
 mkdir -p "${temporary}/ops/ssh"
 cp "${test_dir}/../ssh/forced-command" "${temporary}/ops/ssh/forced-command"
+sed -i "s|/etc/sakiot/production-k3s|${temporary}/production|g" "${temporary}/ops/ssh/forced-command"
 sed -i "s|/etc/sakiot/staging-shadow.lock|${temporary}/shadow.lock|g" "${temporary}/ops/ssh/forced-command"
 sed -i "s|/etc/sakiot/staging-k3s.active|${temporary}/staging.active|g" "${temporary}/ops/ssh/forced-command"
 cat >"${temporary}/ops/deploy" <<'EOF'
@@ -241,3 +242,21 @@ for command in "staging-k3s-deploy extra" "staging-k3s-cutover; id" "staging-sha
   fi
 done
 [[ $(SSH_ORIGINAL_COMMAND="release-ci v1.2.3 $sha" "${temporary}/ops/ssh/forced-command") == "1|release-ci v1.2.3 $sha" ]]
+
+mkdir -p "${temporary}/ops/k8s/production"
+cp "${temporary}/ops/preview-slot.sh" "${temporary}/ops/k8s/production/production.py"
+touch "${temporary}/production.lock"
+for action in preflight candidate cutover deploy verify rollback fallback; do
+  actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="production-k3s-${action}" \
+    "${temporary}/ops/ssh/forced-command")"
+  [[ "$actual" == "$action" ]]
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="production-k3s-${action}" \
+      "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then exit 1; fi
+done
+touch "${temporary}/production.active"
+for command in "production-k3s-deploy extra" "production-k3s-cutover; id" "production-k3s-exec" \
+    "release v1.2.3 $sha" "release-ci v1.2.3 $sha" "release-promoted v1.2.3 $sha" \
+    "rollback v1.2.3 $sha" "rollback v1.2.3 $sha --allow-schema-mismatch"; do
+  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="$command" \
+      "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then exit 1; fi
+done

@@ -18,6 +18,11 @@ before switching ownership. Automatic branch previews use the
 [k3s preview workflow](k8s/preview/README.md). The preview column below
 describes the legacy fallback.
 
+The [Phase 6 production runbook](k8s/production/README.md) covers the
+opt-in production handoff, shared database admission, digest promotion and
+recovery. Production stays on systemd until explicitly switched. Use the
+runbook for k3s production releases and rollback.
+
 ## Environments
 
 | | production | staging | preview slot |

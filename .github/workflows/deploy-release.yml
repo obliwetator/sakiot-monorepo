@@ -19,11 +19,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  invalid-target:
+    if: >-
+      (vars.PRODUCTION_RUNTIME != '' && vars.PRODUCTION_RUNTIME != 'systemd' && vars.PRODUCTION_RUNTIME != 'k3s') ||
+      (vars.PRODUCTION_RUNTIME == 'k3s' && !startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Reject paused production or unsupported operation
+        run: |
+          echo "Check PRODUCTION_RUNTIME, workflow ref and schema compatibility before retrying."
+          exit 1
+
   # Manual/raw tag releases retain full CI. Auto-tag dispatches only after the
   # same SHA passed every CI suite in its staging run (a version bump always
   # runs them all) and staging produced a digest-verified promotion.
   test:
-    if: github.event_name != 'workflow_dispatch' || inputs.promoted != true
+    if: vars.PRODUCTION_RUNTIME == 'k3s' || github.event_name != 'workflow_dispatch' || inputs.promoted != true
     permissions:
       contents: read
       actions: read
@@ -31,10 +42,45 @@ jobs:
     with:
       full: true
 
+  advisories:
+    if: vars.PRODUCTION_RUNTIME == 'k3s'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-advisories.yml
+    with:
+      release_gate: true
+
+  deploy-cluster:
+    needs: [test, advisories]
+    if: vars.PRODUCTION_RUNTIME == 'k3s' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run verified production operation
+        env:
+          MODE: ${{ vars.PRODUCTION_RUNTIME || 'systemd' }}
+          OPERATION: deploy
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash ops/k8s/production/actions.sh
+
   deploy:
     needs: test
     if: >-
-      always() &&
+      always() && (vars.PRODUCTION_RUNTIME == '' || vars.PRODUCTION_RUNTIME == 'systemd') &&
       (needs.test.result == 'success' ||
        (github.event_name == 'workflow_dispatch' && inputs.promoted == true))
     runs-on: ubuntu-latest

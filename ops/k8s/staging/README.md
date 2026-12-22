@@ -111,7 +111,11 @@ release manifest and the staging image record separately. They share a
 source revision and can have different binaries. Check headroom before a
 bump and defer heavy builds while recording. Systemd staging continues to
 prepare and require a bundle with `promoted=true`. A failed promotion never
-selects the other path automatically. Retire the temporary path at Phase 6.
+selects the other path automatically. The [Phase 6 switch](../production/README.md) retires this temporary path
+when production moves to k3s. For a release build, staging records a digest
+of the paired production candidate. Once production owns the cluster path,
+staging and previews count live services under the same PostgreSQL admission
+lock. Restore production ownership to systemd before a staging engine fallback.
 
 ## Recovery
 

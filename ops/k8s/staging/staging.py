@@ -48,8 +48,8 @@ def quiet():
         raise RuntimeError("active staging voice work, postpone handoff")
 
 
-def ledger():
-    rows = query("SELECT version,encode(checksum,'hex'),success FROM _sqlx_migrations ORDER BY version")
+def ledger(reader=None):
+    rows = (reader or query)("SELECT version,encode(checksum,'hex'),success FROM _sqlx_migrations ORDER BY version")
     result = {}
     for row in rows.splitlines():
         version, checksum, ok = row.split("|")
@@ -84,6 +84,10 @@ def budget(bots, extra_web=False):
 
 def admit(bots, extra_web=False):
     total, staging = budget(bots, extra_web)
+    if preview.admission.ACTIVE.exists():
+        if extra_web:
+            raise RuntimeError("restore production to systemd before staging handoff")
+        return preview.admission.admit(RUN, preview.sql, preview.STATE, NS, bots=bots, wait=60)
     if (int((preview.CONFIG / "slots").read_text()) != 1
             or int((preview.CONFIG / "other-pools").read_text()) != 62
             or len(units("sakiot-fbi-agent@*.service")) != 1):
@@ -132,18 +136,22 @@ def split_settings(env):
 
 
 def switch(target):
-    old = SITE.readlink()
-    if old not in (LEGACY, ROUTE) or target not in (LEGACY, ROUTE):
-        raise RuntimeError("unmanaged staging nginx link")
-    if target == ROUTE and old == LEGACY:
+    switch_site(target, SITE, LEGACY, ROUTE, HERE)
+
+
+def switch_site(target, site, legacy, route, directory):
+    old = site.readlink()
+    if old not in (legacy, route) or target not in (legacy, route):
+        raise RuntimeError("unmanaged nginx link")
+    if target == route and old == legacy:
         # Keep the enabled site independent of deploy-engine refreshes.
-        copy = ROUTE.with_suffix(".tmp-" + secrets.token_hex(8))
-        copy.write_bytes((HERE / "nginx.conf").read_bytes())
-        copy.replace(ROUTE)
+        copy = route.with_suffix(".tmp-" + secrets.token_hex(8))
+        copy.write_bytes((directory / "nginx.conf").read_bytes())
+        copy.replace(route)
     def replace(path):
-        link = SITE.parent / (".staging-" + secrets.token_hex(8))
+        link = site.parent / (".sakiot-" + secrets.token_hex(8))
         link.symlink_to(path)
-        link.replace(SITE)
+        link.replace(site)
     replace(target)
     try:
         RUN(["nginx", "-t"])
@@ -191,6 +199,21 @@ def volume(name, node):
 class Staging(shadow.Shadow):
     ns = NS
     host = HOST
+    environment = "staging"
+    directory = HERE
+    label = LABEL
+    port = 8901
+
+    @property
+    def state(self):
+        return STATE
+
+    def database(self, sql):
+        return query(sql)
+
+    def storage(self, name, node):
+        return volume(name, node)
+
     standby = False
     rolling = False
 
@@ -261,41 +284,41 @@ class Staging(shadow.Shadow):
         return obj
 
     def owned(self):
-        result = self.kube("get", "namespace", NS, "-o", "json", "--ignore-not-found")
+        result = self.kube("get", "namespace", self.ns, "-o", "json", "--ignore-not-found")
         if not result:
             return False
         meta = json.loads(result)["metadata"]
-        if meta.get("labels", {}).get(LABEL) != "yes" or meta.get("deletionTimestamp"):
-            raise RuntimeError("unmanaged staging namespace")
+        if meta.get("labels", {}).get(self.label) != "yes" or meta.get("deletionTimestamp"):
+            raise RuntimeError("unmanaged primary namespace")
         return True
 
     def bootstrap(self):
         if not self.owned():
             self.kube("create", obj=dict(apiVersion="v1", kind="Namespace", metadata=dict(
-                name=NS, labels={LABEL: "yes", "pod-security.kubernetes.io/enforce": "restricted"})))
+                name=self.ns, labels={self.label: "yes", "pod-security.kubernetes.io/enforce": "restricted"})))
         nodes = json.loads(self.kube("get", "nodes", "-o", "json"))["items"]
         if len(nodes) != 1:
             raise RuntimeError("expected one local PV node")
         for name in ("media", "bundles"):
-            desired = volume(name, nodes[0]["metadata"]["labels"]["kubernetes.io/hostname"])
+            desired = self.storage(name, nodes[0]["metadata"]["labels"]["kubernetes.io/hostname"])
             pv = desired["metadata"]["name"]
             existing = self.kube("get", "pv", pv, "-o", "json", "--ignore-not-found")
             if existing:
                 live = json.loads(existing)
                 spec = live["spec"]
-                if (live["metadata"].get("labels", {}).get(LABEL) != "yes"
+                if (live["metadata"].get("labels", {}).get(self.label) != "yes"
                         or any(spec["claimRef"][k] != v for k, v in desired["spec"]["claimRef"].items())
                         or any(spec.get(k, "") != desired["spec"][k] for k in
                                ("local", "nodeAffinity", "storageClassName", "persistentVolumeReclaimPolicy"))):
-                    raise RuntimeError("unexpected staging PV")
+                    raise RuntimeError("unexpected primary PV")
             else:
                 self.kube("create", obj=desired)
-        self.kube("apply", "-k", str(HERE / "base"))
+        self.kube("apply", "-k", str(self.directory / "base"))
         for name in ("media", "bundles"):
             self.kube("wait", "pvc/" + name, "--for=jsonpath={.status.phase}=Bound", "--timeout=60s")
             bound = self.kube("get", "pvc", name, "-o", "jsonpath={.spec.volumeName}")
-            if bound != "sakiot-primary-staging-" + name:
-                raise RuntimeError("unexpected staging PVC")
+            if bound != "sakiot-primary-" + self.environment + "-" + name:
+                raise RuntimeError("unexpected primary PVC")
         policy = self.collector_policy()
         policy["spec"]["podSelector"] = dict(matchExpressions=[dict(key="app", operator="In", values=["web", "bot"])])
         self.kube("apply", obj=policy)
@@ -310,9 +333,9 @@ class Staging(shadow.Shadow):
         # Reference immutable, component-scoped credentials. A keyed digest
         # avoids publishing an offline verifier for any individual setting.
         import hmac
-        key = (STATE / "config-key").read_bytes()
+        key = (self.state / "config-key").read_bytes()
         if len(key) != 32:
-            raise RuntimeError("invalid staging config key")
+            raise RuntimeError("invalid primary config key")
         refs = {}
         for name, fields in values.items():
             data = {k: base64.b64encode(v.encode()).decode() for k, v in fields.items()}
@@ -359,7 +382,7 @@ class Staging(shadow.Shadow):
         rev = release["revisions"]["bot"]
         if not re.fullmatch("[a-f0-9-]{36}", uid) or not re.fullmatch("bot-[a-z0-9-]+", name):
             raise RuntimeError("invalid bot identity")
-        return query(f"""SELECT count(*)=1 FROM eligible_bot_instances e JOIN bot_instances b USING(instance_id)
+        return self.database(f"""SELECT count(*)=1 FROM eligible_bot_instances e JOIN bot_instances b USING(instance_id)
             WHERE b.accepting_work AND b.instance_id LIKE '{uid}-%' AND b.pod_name='{name}'
               AND b.grpc_address='{address}:50051' AND b.image_revision='{rev}' AND b.release_id='{rev}'
               AND b.heartbeat_at>now()-interval '30 seconds'""") == "t"
@@ -395,22 +418,26 @@ class Staging(shadow.Shadow):
         if not self.http(address, 8900, "api/loadtest/live").endswith("\n403"):
             raise RuntimeError("staging simulator missing or unprotected")
 
-    def evidence(self, release):
+    def metrics(self, release):
         # Manual check after the collector has had time to export. Use the
         # current process identities, even when a rollback reused a revision.
         web = self.current("web")["metadata"]["name"]
         bot = self.current("bot")["metadata"]["uid"]
         for name, metric, label, prefix in (
-            ("web", 'web_server_build_info{exported_job="web_server",service_port="8901"', "service_instance_id", web + ":"),
+            ("web", 'web_server_build_info{exported_job="web_server",service_port="' + str(self.port) + '"', "service_instance_id", web + ":"),
             ("bot", 'bot_up{exported_job="fbi-agent"', "instance_id", bot + "-"),
         ):
-            selector = (metric + ',job="otel-collector",deployment_environment="staging",release_id="'
+            selector = (metric + ',job="otel-collector",deployment_environment="' + self.environment + '",release_id="'
                         + release["revisions"][name] + '"}')
             result = json.loads(RUN(["curl", "-fsSG", "--max-time", "8", "--noproxy", "*",
                                      "http://127.0.0.1:9090/api/v1/query", "--data-urlencode", "query=" + selector]))
             if not any(row["metric"].get(label, "").startswith(prefix) and float(row["value"][1]) == 1
                        for row in result["data"]["result"]):
                 raise RuntimeError("missing current " + name + " metric, check collector or retry in two minutes")
+
+    def evidence(self, release):
+        self.metrics(release)
+        web = self.current("web")["metadata"]["name"]
         if shadow.archive_enabled(configuration()):
             result = RUN(["kubectl", "-n", NS, "exec", web, "-c", "web", "--",
                           "/usr/local/bin/web_server", "media", "probe"], sensitive=True)
@@ -554,7 +581,7 @@ def initial_state(release):
     return info
 
 
-def seed_assets():
+def seed_assets(bundles=BUNDLES, host=HOST):
     # The existing immutable asset directory is readable by the bundle UID.
     # Publish and retire it like a normal bundle, retaining it for 30 days.
     RUN(["setpriv", "--reuid=10001", "--regid=10001", "--clear-groups", "--no-new-privs",
@@ -566,7 +593,7 @@ from assets import publish
 root = Path(sys.argv[2])
 publish(root, sys.argv[3], Path(sys.argv[4]), retention=30*86400)
 publish(root, sys.argv[3], retention=30*86400)
-""", str(preview.HERE), str(BUNDLES), "legacy-" + secrets.token_hex(12), "/var/www/" + HOST + "/assets"])
+""", str(preview.HERE), str(bundles), "legacy-" + secrets.token_hex(12), "/var/www/" + host + "/assets"])
 
 
 def promote(pending):
@@ -701,6 +728,8 @@ def main():
             if shutil.disk_usage(MEDIA).free < 10 * 1024**3:
                 raise RuntimeError("insufficient staging disk space")
             stack.collector = shadow.collector_address()
+        if action in ("fallback", "cutover") and preview.admission.ACTIVE.exists():
+            raise RuntimeError("production depends on verified k3s staging")
         item = operate(stack, action, release)
         if action == "verify":
             stack.evidence(item["release"])

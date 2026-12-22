@@ -1,0 +1,8 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: sakiot-production
+value: 1000
+globalDefault: false
+preemptionPolicy: Never
+description: Production services ahead of staging and disposable previews

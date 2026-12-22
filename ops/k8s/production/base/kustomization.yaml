@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../staging/base
+patches:
+  - target: {kind: PersistentVolumeClaim, name: media}
+    patch: |-
+      - {op: replace, path: /spec/volumeName, value: sakiot-primary-production-media}
+  - target: {kind: PersistentVolumeClaim, name: bundles}
+    patch: |-
+      - {op: replace, path: /spec/volumeName, value: sakiot-primary-production-bundles}
+  - target: {kind: ResourceQuota, name: budget}
+    patch: |-
+      - {op: replace, path: /spec/hard/requests.cpu, value: "4"}
+      - {op: remove, path: /spec/hard/limits.memory}
+  - target: {kind: LimitRange, name: defaults}
+    patch: |-
+      - {op: remove, path: /spec/limits/0/default}
+      - {op: remove, path: /spec/limits/0/max}
+  - target: {kind: Service, name: web}
+    patch: |-
+      - {op: replace, path: /spec/ports/0/targetPort, value: 8900}

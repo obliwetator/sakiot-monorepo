@@ -116,6 +116,7 @@ class Lifecycle(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.slot = preview.Slot("one", OWNER)
         self.slot.path = Path(tmp.name) / "state"
+        self.enterContext(patch.object(preview.admission, "ACTIVE", Path(tmp.name) / "active"))
         self.jobs = []
         self.ns = []
         out = patch("builtins.print")

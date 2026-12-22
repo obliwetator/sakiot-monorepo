@@ -193,6 +193,7 @@ def check_voice_policy(stack):
 
 def exercise(tmp, release):
     st.STATE = preview.CONFIG = tmp
+    preview.admission.ACTIVE = tmp / "production.active"
     st.MARKER = tmp / "active"
     st.MARKER.touch()
     st.LEGACY = tmp / "legacy"

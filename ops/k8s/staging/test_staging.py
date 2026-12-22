@@ -41,7 +41,8 @@ class Contracts(unittest.TestCase):
                 stage["components"][name] = dict(repository=st.shadow.REGISTRY+name,
                     variant=manifest.catalog.variant(name, env), revision="b"*40, digest=RELEASE["images"][name])
             catalog["environments"][env] = stage
-        self.assertEqual(manifest.select(catalog, SHA, "123"), RELEASE)
+        self.assertEqual(manifest.select(catalog, SHA, "123"),
+                         dict(RELEASE, production=manifest.promotion_id(RELEASE)))
         with self.assertRaises(ValueError):
             manifest.select(catalog, "d"*40, "123")
         catalog["environments"]["staging"]["components"]["bot"]["variant"] = "bot-production"

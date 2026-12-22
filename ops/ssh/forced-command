@@ -24,6 +24,9 @@ if [[ "${key}" == "preview" ]]; then
       "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   fi
 
+  # Legacy preview verbs bypass the shared cluster budget.
+  [[ ! -e /etc/sakiot/production-k3s.active ]] || exit 126
+
   if [[ "${original}" =~ ^preview-upload\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{40})\ ([0-9a-f]{64})$ ]]; then
     exec "${script_dir}/deploy" preview-upload \
       "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
@@ -49,6 +52,22 @@ if [[ "${key}" == "preview" ]]; then
   echo "rejected preview command" >&2
   exit 126
 fi
+
+# Keep the lock in the parent while sudo runs, and across exec for the
+# legacy engine. A queued tag or rollback must recheck ownership inside it.
+case "$original" in
+  production-k3s-*|release\ *|release-ci\ *|release-promoted\ *|rollback\ *)
+    if [[ -f /etc/sakiot/production-k3s.lock ]]; then
+      exec 8</etc/sakiot/production-k3s.lock
+      flock -x 8
+      if [[ "$original" =~ ^production-k3s-(candidate|preflight|cutover|deploy|verify|rollback|fallback)$ ]]; then
+        sudo -n "${script_dir}/k8s/production/production.py" "${BASH_REMATCH[1]}"
+        exit 0
+      fi
+    fi
+    [[ ! -e /etc/sakiot/production-k3s.active ]] || exit 126
+    ;;
+esac
 
 if [[ "${original}" =~ ^release-ci\ (v[0-9][0-9A-Za-z._-]*)\ ([0-9a-f]{40})$ ]]; then
   export SAKIOT_GITHUB_TOKEN_STDIN=1
