@@ -27,6 +27,7 @@ export function useChannelMixPlayback(options: ChannelMixOptions) {
 	useEffect(() => () => engine.dispose(), [engine]);
 
 	return {
+		engine,
 		...snapshot,
 		seek: engine.seek,
 		togglePlay: engine.togglePlay,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { API_ROUTES, apiUrl } from "../../api/routes";
 import { problemFromError } from "../../app/apiError";
 import type {
@@ -28,6 +28,7 @@ import {
 	CHANNEL_MIX_MIN_GAIN_DB,
 	clampChannelMixGain,
 } from "./channelMixState";
+import type { SessionSelection } from "./logicalSessionSelection";
 import { PlaybackControls } from "./PlaybackControls";
 import type { PlaybackShortcutTarget } from "./playbackShortcuts";
 import { SessionPlaybackTimeline } from "./SessionPlaybackTimeline";
@@ -61,7 +62,6 @@ export function ChannelMixPlayer(props: {
 		number | null
 	>(null);
 	const [downloadError, setDownloadError] = useState<string | null>(null);
-	const [generatedPosition, setGeneratedPosition] = useState(0);
 	const generatedMediaUrl = props.mix.media_url
 		? new URL(
 				props.mix.media_url,
@@ -85,55 +85,35 @@ export function ChannelMixPlayer(props: {
 		volume: props.volume,
 		playbackRate: props.playbackRate,
 	});
-	const previewRef = useRef(preview);
-	const generatedRef = useRef(generated);
-	const activeMixModeRef = useRef<"preview" | "generated">("preview");
-	const onBeforePlayRef = useRef(props.onBeforePlay);
-	const durationRef = useRef(props.mix.duration_ms);
-	useEffect(() => {
-		previewRef.current = preview;
-		generatedRef.current = generated;
-		onBeforePlayRef.current = props.onBeforePlay;
-		durationRef.current = props.mix.duration_ms;
-	});
+	// The shortcuts keep the target past this render, so it reads the engines,
+	// which outlive every render, instead of the values rendered here.
+	const { engine: generatedEngine } = generated;
+	const { engine: previewEngine } = preview;
+	const wholeMix: SessionSelection = [0, props.mix.duration_ms];
 	const shortcutTargetId = `channel-mix:${props.sessionId}`;
-	const { onPlaybackUse } = props;
-	const registerPlayback = () => {
-		onPlaybackUse({
-			id: shortcutTargetId,
-			toggle: () => {
-				if (activeMixModeRef.current === "generated") {
-					const current = generatedRef.current;
-					if (!current.playing) {
-						previewRef.current.stop();
-						onBeforePlayRef.current();
-					}
-					current.togglePlay([0, durationRef.current], false);
-					return;
-				}
-				const current = previewRef.current;
-				if (!current.playing) {
-					generatedRef.current.stop();
-					onBeforePlayRef.current();
-				}
-				current.togglePlay();
-			},
-			seek: (positionMs) => {
-				if (activeMixModeRef.current === "generated") {
-					generatedRef.current.seek(
-						positionMs,
-						[0, durationRef.current],
-						false,
-					);
-					return;
-				}
-				previewRef.current.seek(positionMs);
-			},
-			position: () =>
-				activeMixModeRef.current === "generated"
-					? generatedRef.current.positionMs
-					: previewRef.current.positionMs,
-		});
+	const previewTarget: PlaybackShortcutTarget = {
+		id: shortcutTargetId,
+		toggle: () => {
+			if (!previewEngine.getSnapshot().playing) {
+				generatedEngine.stop();
+				props.onBeforePlay();
+			}
+			previewEngine.togglePlay();
+		},
+		seek: previewEngine.seek,
+		position: () => previewEngine.getSnapshot().positionMs,
+	};
+	const generatedTarget: PlaybackShortcutTarget = {
+		id: shortcutTargetId,
+		toggle: () => {
+			if (!generatedEngine.getSnapshot().playing) {
+				previewEngine.pause();
+				props.onBeforePlay();
+			}
+			generatedEngine.togglePlay(wholeMix, false);
+		},
+		seek: (positionMs) => generatedEngine.seek(positionMs, wholeMix, false),
+		position: () => generatedEngine.getSnapshot().positionMs,
 	};
 
 	useEffect(
@@ -143,15 +123,11 @@ export function ChannelMixPlayer(props: {
 
 	useEffect(() => {
 		props.onRegisterStop(() => {
-			preview.stop();
-			generated.stop();
+			previewEngine.pause();
+			generatedEngine.stop();
 		});
 		return () => props.onRegisterStop(() => {});
-	}, [generated.stop, preview.stop, props.onRegisterStop]);
-
-	useEffect(() => {
-		setGeneratedPosition(generated.positionMs);
-	}, [generated.positionMs]);
+	}, [generatedEngine, previewEngine, props.onRegisterStop]);
 
 	const settingByUser = new Map(
 		props.settings.map((setting) => [setting.user_id, setting]),
@@ -177,42 +153,27 @@ export function ChannelMixPlayer(props: {
 	};
 
 	const togglePreview = () => {
-		activeMixModeRef.current = "preview";
-		registerPlayback();
-		const current = previewRef.current;
-		if (!current.playing) {
-			generatedRef.current.stop();
-			props.onBeforePlay();
-		}
-		current.togglePlay();
+		props.onPlaybackUse(previewTarget);
+		previewTarget.toggle();
 	};
 	const seekPreview = (positionMs: number) => {
 		setPreviewSeekPreviewMs(null);
-		activeMixModeRef.current = "preview";
-		registerPlayback();
-		previewRef.current.seek(positionMs);
+		props.onPlaybackUse(previewTarget);
+		previewTarget.seek(positionMs);
 	};
 	const toggleGenerated = () => {
-		activeMixModeRef.current = "generated";
-		registerPlayback();
-		const current = generatedRef.current;
-		if (!current.playing) {
-			previewRef.current.stop();
-			props.onBeforePlay();
-		}
-		current.togglePlay([0, durationRef.current], false);
+		props.onPlaybackUse(generatedTarget);
+		generatedTarget.toggle();
 	};
 	const seekGenerated = (positionMs: number) => {
-		activeMixModeRef.current = "generated";
-		registerPlayback();
-		generatedRef.current.seek(positionMs, [0, durationRef.current], false);
+		props.onPlaybackUse(generatedTarget);
+		generatedTarget.seek(positionMs);
 	};
 	const goLive = () => {
-		activeMixModeRef.current = "preview";
-		registerPlayback();
-		generatedRef.current.stop();
+		props.onPlaybackUse(previewTarget);
+		generatedEngine.stop();
 		props.onBeforePlay();
-		previewRef.current.goLive();
+		previewEngine.goLive();
 	};
 
 	const download = async () => {
@@ -376,7 +337,7 @@ export function ChannelMixPlayer(props: {
 						waveform={
 							<p className="text-muted text-sm">Final limiter output</p>
 						}
-						positionMs={generatedPosition}
+						positionMs={generated.positionMs}
 						durationMs={props.mix.duration_ms}
 						onSeek={seekGenerated}
 						onSeekPreview={() => {}}
