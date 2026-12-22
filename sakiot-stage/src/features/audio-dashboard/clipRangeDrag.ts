@@ -11,6 +11,8 @@ import {
 import type { SessionSelection } from "./logicalSessionSelection";
 
 export const VIEW_DRAG_THRESHOLD_PX = 4;
+/** How near the plot's edge a fine playhead drag starts to push onward. */
+export const ROLLING_EDGE_ZONE_PX = 48;
 
 export type DragKind = { type: "edge"; edge: SelectionEdge } | { type: "band" };
 type DragFeedbackKind = DragKind | { type: "playhead" };

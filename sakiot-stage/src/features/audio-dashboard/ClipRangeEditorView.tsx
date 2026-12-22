@@ -16,6 +16,7 @@ import {
 } from "../../shared/ui";
 import { formatDuration, formatDurationPrecise } from "../../utils/formatTime";
 import { ClipRangePrecisionOverlay } from "./ClipRangePrecisionOverlay";
+import { ROLLING_EDGE_ZONE_PX } from "./clipRangeDrag";
 import type { ClipRangeEditorProps } from "./clipRangeEditorTypes";
 import { nudgeEdge, ULTRA_FINE_DRAG_START_PX } from "./clipSelection";
 import {
@@ -37,7 +38,6 @@ import { WaveformCanvas } from "./WaveformCanvas";
 const DETAIL_HEIGHT_PX = 88;
 const OVERVIEW_HEIGHT_PX = 16;
 const HANDLE_WIDTH_PX = 11;
-const ROLLING_EDGE_ZONE_PX = 48;
 const FINE_AXIS_FRACTIONS = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
 
 function percent(fraction: number): string {
