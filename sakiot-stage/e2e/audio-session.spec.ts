@@ -1278,6 +1278,7 @@ test("a live session's waveform refreshes and offers no build", async ({
 test("the playhead glides over audio instead of stepping on timeupdate", async ({
 	page,
 }) => {
+	await probeLivePlayback(page);
 	await mockAudioApi(page, { silenceFreeReady: true, mediaSeconds: 30 });
 	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
 
@@ -1297,32 +1298,37 @@ test("the playhead glides over audio instead of stepping on timeupdate", async (
 		.poll(async () => Number(await positionSlider.inputValue()))
 		.toBeGreaterThan(0);
 
-	// Sample the playhead every animation frame. `timeupdate` alone advances it
-	// about four times a second, which is what made the head step over audio
-	// while the (per-frame) silence branches glided. Gliding moves it on nearly
-	// every frame, stepping repeats it across frames; comparing the two counts,
-	// rather than expecting a fixed number of positions, holds on a slow runner
-	// that renders fewer frames.
-	const { frames, positions } = await positionSlider.evaluate((element) => {
-		const input = element as HTMLInputElement;
-		const seen = new Set<string>();
-		let frames = 0;
-		const deadline = performance.now() + 6_000;
-		return new Promise<{ frames: number; positions: number }>((resolve) => {
-			const sample = () => {
-				frames += 1;
-				seen.add(input.value);
-				if (frames >= 30 || performance.now() >= deadline) {
-					resolve({ frames, positions: seen.size });
-					return;
-				}
-				requestAnimationFrame(sample);
-			};
-			requestAnimationFrame(sample);
-		});
-	});
-	expect(frames).toBeGreaterThanOrEqual(10);
-	expect(positions).toBeGreaterThanOrEqual(frames * 0.7);
+	// Sample the playhead and the media clock every animation frame.
+	// `timeupdate` alone advances the playhead about four times a second, which
+	// is what made it step over audio while the (per-frame) silence branches
+	// glided. The clock is what it has to keep up with, not the frames: on a
+	// busy machine the media itself stalls, and the playhead rightly waits.
+	const { clockReadings, positions } = await positionSlider.evaluate(
+		(element) => {
+			const input = element as HTMLInputElement;
+			const audio = window.__livePlaybackProbe.audios.at(-1);
+			const clock = new Set<string>();
+			const seen = new Set<string>();
+			const deadline = performance.now() + 6_000;
+			return new Promise<{ clockReadings: number; positions: number }>(
+				(resolve) => {
+					const sample = () => {
+						// The slider shows hundredths of a second, so read the clock so too.
+						clock.add((audio?.currentTime ?? 0).toFixed(2));
+						seen.add(input.value);
+						if (clock.size >= 30 || performance.now() >= deadline) {
+							resolve({ clockReadings: clock.size, positions: seen.size });
+							return;
+						}
+						requestAnimationFrame(sample);
+					};
+					requestAnimationFrame(sample);
+				},
+			);
+		},
+	);
+	expect(clockReadings).toBeGreaterThanOrEqual(10);
+	expect(positions).toBeGreaterThanOrEqual(clockReadings * 0.7);
 	await expect(
 		normalPanel.getByRole("button", { name: "Pause", exact: true }),
 	).toBeVisible();
