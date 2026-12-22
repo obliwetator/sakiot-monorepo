@@ -159,6 +159,8 @@ pub(super) async fn load_bot_occupancy_windows(
     selected_timeline_end_ms: i64,
 ) -> Result<Vec<MixWindow>, AppError> {
     let now_ms = Utc::now().timestamp_millis();
+    // Bots up to 1.17 recorded `not_connected` each minute they were idle, far
+    // more rows than all the others together.
     let events = sqlx::query_as!(
         BotConnectionEvent,
         r#"SELECT ((EXTRACT(EPOCH FROM started_at) * 1000)::bigint) AS "started_ms!",
@@ -168,6 +170,7 @@ pub(super) async fn load_bot_occupancy_windows(
            FROM voice_connection_events
           WHERE guild_id = $1
             AND completed_at <= now()
+            AND outcome <> 'not_connected'
           ORDER BY completed_at, id"#,
         access.guild_id
     )

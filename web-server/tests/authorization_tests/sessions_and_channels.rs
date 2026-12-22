@@ -234,11 +234,9 @@ async fn traversal_file_names_are_rejected_by_every_audio_handler(
     Ok(())
 }
 
-#[sqlx::test(migrations = "../sakiot-db/migrations")]
-async fn the_session_timeline_shows_when_the_bot_was_deafened(
-    pool: PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    seed_authorization_data(&pool).await?;
+/// A finalized session of the logged-in user, from second 100 to 200.
+async fn seed_timeline_session(pool: &PgPool) -> Result<i64, Box<dyn std::error::Error>> {
+    seed_authorization_data(pool).await?;
     let session_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO recording_sessions
             (guild_id, user_id, starting_channel_id, current_channel_id, state,
@@ -250,20 +248,51 @@ async fn the_session_timeline_shows_when_the_bot_was_deafened(
     .bind(ALLOWED_GUILD_ID)
     .bind(USER_ID)
     .bind(ALLOWED_CHANNEL_ID)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await?;
     sqlx::query(
         "INSERT INTO audio_files
             (file_name, guild_id, channel_id, user_id, year, month,
              start_ts, end_ts, recording_session_id, segment_index)
-         VALUES ('deafened-file', $1, $2, $3, 1970, 1, 100000, 200000, $4, 0)",
+         VALUES ('timeline-file', $1, $2, $3, 1970, 1, 100000, 200000, $4, 0)",
     )
     .bind(ALLOWED_GUILD_ID)
     .bind(ALLOWED_CHANNEL_ID)
     .bind(USER_ID)
     .bind(session_id)
-    .execute(&pool)
+    .execute(pool)
     .await?;
+    Ok(session_id)
+}
+
+/// The session's timeline as its speaker gets it.
+async fn session_events(
+    pool: &PgPool,
+    session_id: i64,
+) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(pool.clone()))
+            .app_data(web::Data::new(access_keys()))
+            .service(
+                web::scope("/api")
+                    .wrap(AuthMiddleware)
+                    .service(get_session_events),
+            ),
+    )
+    .await;
+    let request = test::TestRequest::get()
+        .uri(&format!("/api/audio/sessions/{session_id}/events"))
+        .insert_header(("Cookie", access_cookie_value()?))
+        .to_request();
+    Ok(test::call_and_read_body_json(&app, request).await)
+}
+
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn the_session_timeline_shows_when_the_bot_was_deafened(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let session_id = seed_timeline_session(&pool).await?;
     // Already deafened when the session began, and undeafened 20 s into it.
     let actor_id = 777_777_i64;
     sqlx::query(
@@ -277,28 +306,9 @@ async fn the_session_timeline_shows_when_the_bot_was_deafened(
     .bind(actor_id)
     .execute(&pool)
     .await?;
-    let cookie = access_cookie_value()?;
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(pool.clone()))
-            .app_data(web::Data::new(access_keys()))
-            .service(
-                web::scope("/api")
-                    .wrap(AuthMiddleware)
-                    .service(get_session_events),
-            ),
-    )
-    .await;
 
-    let uri = format!("/api/audio/sessions/{session_id}/events");
-    let request = test::TestRequest::get()
-        .uri(&uri)
-        .insert_header(("Cookie", cookie.clone()))
-        .to_request();
-    let events: serde_json::Value = test::call_and_read_body_json(&app, request).await;
+    let events = session_events(&pool, session_id).await?;
     let spans: Vec<_> = events
-        .as_array()
-        .ok_or("events are a list")?
         .iter()
         .map(|event| (event["event_type"].as_str(), event["offset_ms"].as_i64()))
         .filter(|(event_type, _)| event_type.is_some_and(|name| name.starts_with("bot_")))
@@ -308,12 +318,44 @@ async fn the_session_timeline_shows_when_the_bot_was_deafened(
         [
             (Some("bot_deafened"), Some(0)),
             (Some("bot_undeafened"), Some(20_000))
-        ],
-        "{uri}"
+        ]
     );
     assert!(
-        !events.to_string().contains(&actor_id.to_string()),
-        "who did it stays in the managers' log: {events}"
+        !json!(events).to_string().contains(&actor_id.to_string()),
+        "who did it stays in the managers' log: {events:?}"
+    );
+    Ok(())
+}
+
+/// Older bots recorded a leave each minute they were in no call at all. That
+/// is no change of the bot's connection, so the timeline does not show it.
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn the_session_timeline_leaves_out_idle_teardowns(
+    pool: PgPool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let session_id = seed_timeline_session(&pool).await?;
+    sqlx::query(
+        "INSERT INTO voice_connection_events
+            (operation_id, guild_id, trigger, started_at, completed_at,
+             to_channel_id, outcome)
+         VALUES ('leave', $1, 'manual', to_timestamp(120), to_timestamp(120), NULL, 'disconnected'),
+                ('idle', $1, 'empty_debounce', to_timestamp(130), to_timestamp(130), NULL, 'not_connected'),
+                ('join', $1, 'manual', to_timestamp(140), to_timestamp(140), $2, 'joined')",
+    )
+    .bind(ALLOWED_GUILD_ID)
+    .bind(ALLOWED_CHANNEL_ID)
+    .execute(&pool)
+    .await?;
+
+    let events = session_events(&pool, session_id).await?;
+    let connection: Vec<_> = events
+        .iter()
+        .filter(|event| event["source"] == "voice_connection")
+        .map(|event| event["event_type"].as_str())
+        .collect();
+    assert_eq!(
+        connection,
+        [Some("manual:disconnected"), Some("manual:joined")]
     );
     Ok(())
 }

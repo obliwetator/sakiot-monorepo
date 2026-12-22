@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT outcome,\n                trigger,\n                owner_instance_id,\n                release_id,\n                ((EXTRACT(EPOCH FROM started_at) * 1000)::bigint - $2) AS \"started_offset_ms!\",\n                ((EXTRACT(EPOCH FROM completed_at) * 1000)::bigint - $2) AS \"offset_ms!\",\n                from_channel_id,\n                to_channel_id,\n                operation_id,\n                error,\n                fallback_outcome,\n                fallback_error,\n                population_snapshot\n           FROM voice_connection_events\n          WHERE guild_id = $1\n            AND completed_at >= to_timestamp($2::double precision / 1000.0)\n            AND started_at <= to_timestamp($3::double precision / 1000.0)\n          ORDER BY completed_at, id",
+  "query": "SELECT outcome,\n                trigger,\n                owner_instance_id,\n                release_id,\n                ((EXTRACT(EPOCH FROM started_at) * 1000)::bigint - $2) AS \"started_offset_ms!\",\n                ((EXTRACT(EPOCH FROM completed_at) * 1000)::bigint - $2) AS \"offset_ms!\",\n                from_channel_id,\n                to_channel_id,\n                operation_id,\n                error,\n                fallback_outcome,\n                fallback_error,\n                population_snapshot\n           FROM voice_connection_events\n          WHERE guild_id = $1\n            AND completed_at >= to_timestamp($2::double precision / 1000.0)\n            AND started_at <= to_timestamp($3::double precision / 1000.0)\n            AND outcome <> 'not_connected'\n          ORDER BY completed_at, id",
   "describe": {
     "columns": [
       {
@@ -160,5 +160,5 @@
       false
     ]
   },
-  "hash": "429d5eadba06dd88f45608134800b6feef41d5048149e17f79ec9c6e0ccae556"
+  "hash": "9322324baabf9420818be974aa3f7cb1b693be0bc488b63d4464776126597980"
 }
