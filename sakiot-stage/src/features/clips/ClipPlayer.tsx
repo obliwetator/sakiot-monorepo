@@ -4,7 +4,13 @@ import {
 	Pencil as EditIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useEffectEvent,
+	useRef,
+	useState,
+} from "react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { API_ROUTES, absoluteMediaUrl, apiUrl } from "../../api/routes";
 import { problemFromError } from "../../app/apiError";
@@ -147,8 +153,6 @@ export function ClipPlayer(props: {
 	const positionRef = useRef(0);
 	const durationRef = useRef(props.clip.length ?? 0);
 	const playAttemptRef = useRef(0);
-	const volumeRef = useRef(1);
-	const playbackRateRef = useRef(1);
 	const [position, setPosition] = useState(0);
 	const [seekPreview, setSeekPreview] = useState<number | null>(null);
 	const [duration, setDuration] = useState(props.clip.length ?? 0);
@@ -157,6 +161,11 @@ export function ClipPlayer(props: {
 	const [error, setError] = useState<string | null>(null);
 	const [volume, setVolume] = useState(1);
 	const [playbackRate, setPlaybackRate] = useState(1);
+
+	const applyPlaybackSettings = useEffectEvent((audio: HTMLAudioElement) => {
+		audio.volume = volume;
+		audio.playbackRate = playbackRate;
+	});
 
 	useEffect(() => {
 		const audio = new Audio();
@@ -167,8 +176,7 @@ export function ClipPlayer(props: {
 		let refreshed = false;
 		audio.crossOrigin = "use-credentials";
 		audio.preload = "auto";
-		audio.volume = volumeRef.current;
-		audio.playbackRate = playbackRateRef.current;
+		applyPlaybackSettings(audio);
 		const mediaPath = `audio/clips/${props.clip.guild_id}/${encodeURIComponent(props.clip.clip_id)}`;
 		const loadMedia = (cacheBust: boolean) => {
 			audio.src = absoluteMediaUrl(
@@ -242,12 +250,10 @@ export function ClipPlayer(props: {
 	}, [props.clip.clip_id, props.clip.guild_id, props.clip.length]);
 
 	useEffect(() => {
-		volumeRef.current = volume;
 		if (audioRef.current) audioRef.current.volume = volume;
 	}, [volume]);
 
 	useEffect(() => {
-		playbackRateRef.current = playbackRate;
 		if (audioRef.current) audioRef.current.playbackRate = playbackRate;
 	}, [playbackRate]);
 
@@ -306,13 +312,14 @@ export function ClipPlayer(props: {
 
 	const download = async () => {
 		setError(null);
+		const fileName = safeFileName(props.clip.name ?? props.clip.clip_id);
 		try {
 			await downloadFile(
 				apiUrl(API_ROUTES.clip, {
 					guild_id: props.clip.guild_id,
 					clip_id: props.clip.clip_id,
 				}),
-				`${safeFileName(props.clip.name ?? props.clip.clip_id)}.ogg`,
+				`${fileName}.ogg`,
 			);
 		} catch (failure) {
 			// A dropped connection rejects instead of returning a response;

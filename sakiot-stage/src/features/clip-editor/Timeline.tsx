@@ -400,19 +400,14 @@ export function Timeline(props: {
 	const marqueeGhost = marquee.snapshot?.ghost ?? null;
 
 	// Escape aborts a live marquee so a stuck or unwanted box never lingers.
-	const marqueeRef = useRef(marquee);
-	useEffect(() => {
-		marqueeRef.current = marquee;
-	}, [marquee]);
+	const cancelMarquee = marquee.cancel;
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape" && marqueeRef.current.isDragging) {
-				marqueeRef.current.cancel();
-			}
+			if (event.key === "Escape") cancelMarquee();
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, []);
+	}, [cancelMarquee]);
 
 	// A click-drag on a track's empty space starts a live marquee: the track
 	// becomes active and the previous selection is replaced as the rectangle

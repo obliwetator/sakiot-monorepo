@@ -15,6 +15,7 @@ const COMPILED_HOOKS = [
 	"SegmentWaveform.tsx",
 	"Timeline.tsx",
 	"useClipEditor.ts",
+	"useClipEditorKeyboardShortcuts.ts",
 	"useCompositionExport.ts",
 	"useDraftPersistence.ts",
 	"useEditHistory.ts",
@@ -34,6 +35,7 @@ const COMPILED_HOOKS = [
 	"../audio-dashboard/useClipRangeViewport.ts",
 	"../audio-dashboard/useSessionManifest.ts",
 	"../audio-dashboard/useSessionSelectionController.ts",
+	"../clips/ClipPlayer.tsx",
 ];
 
 describe("React Compiler coverage", () => {

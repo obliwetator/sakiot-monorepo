@@ -27,13 +27,10 @@ export function usePlaybackTransport(options: {
 	const [effectsUnavailable, setEffectsUnavailable] = useState(false);
 	/** The playhead between renders, for callbacks and the frame loop. */
 	const positionRef = useRef(0);
-	const loopRef = useRef(loop);
+	/** The loop between renders, likewise; only `setLooping` changes it. */
+	const loopRef = useRef(false);
 	const frameRef = useRef<number | null>(null);
 	const playbackStructureRef = useRef(playbackStructureKey(edit));
-
-	useEffect(() => {
-		loopRef.current = loop;
-	}, [loop]);
 
 	useEffect(() => {
 		void warmSharedDsp();
