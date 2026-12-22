@@ -24,6 +24,7 @@ export function useSegmentedSessionPlayback(options: SegmentedSessionOptions) {
 	useEffect(() => () => engine.dispose(), [engine]);
 
 	return {
+		engine,
 		...snapshot,
 		setSeekPreviewMs: engine.setSeekPreviewMs,
 		startAt: engine.startAt,

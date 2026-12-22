@@ -33,7 +33,6 @@ import {
 	normalizeSessionSegments,
 } from "./logicalSessionTimeline";
 import { PlaybackControls } from "./PlaybackControls";
-import type { PlaybackShortcutTarget } from "./playbackShortcuts";
 import { visiblePlaybackTab } from "./playbackTabs";
 import {
 	type RecordingDeletionJob,
@@ -51,6 +50,7 @@ import { SessionPlaybackTimeline } from "./SessionPlaybackTimeline";
 import { SessionWaveform } from "./SessionWaveform";
 import { SilenceFreePlayer } from "./SilenceFreePlayer";
 import { sessionRedacted, sessionRemoval } from "./sessionRemoval";
+import { SessionSelectionEngine } from "./sessionSelectionEngine";
 import { useSegmentedSessionPlayback } from "./useSegmentedSessionPlayback";
 import { useSessionChannelMix } from "./useSessionChannelMix";
 import { useSessionManifest } from "./useSessionManifest";
@@ -129,23 +129,11 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 	const [volume, setVolume] = useState(1);
 	const [playbackRate, setPlaybackRate] = useState(1);
 	const [actionError, setActionError] = useState<string | null>(null);
-	const loopDisableRef = useRef<() => void>(() => {});
+	const [selectionEngine] = useState(() => new SessionSelectionEngine());
 	const mixStopRef = useRef<() => void>(() => {});
-	const lastPlaybackRef = useRef<PlaybackShortcutTarget | null>(null);
-	const rememberLastPlayback = (target: PlaybackShortcutTarget) => {
-		lastPlaybackRef.current = target;
-	};
-	const clearLastPlayback = (targetId: string) => {
-		if (lastPlaybackRef.current?.id === targetId) {
-			lastPlaybackRef.current = null;
-		}
-	};
 	const registerMixStop = (stop: () => void) => {
 		mixStopRef.current = stop;
 	};
-	const selectionControllerRef = useRef<{
-		selectPlaybackTab: (tab: "normal" | "silence") => void;
-	} | null>(null);
 	const clipEditorRef = useRef<HTMLDivElement | null>(null);
 
 	const normal = useSegmentedSessionPlayback({
@@ -154,7 +142,7 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 		volume,
 		playbackRate,
 		onError: setActionError,
-		onLoopDisabled: () => loopDisableRef.current(),
+		onLoopDisabled: selectionEngine.disableLoop,
 	});
 	const removal = useSilenceRemoval({
 		sessionId: props.sessionId,
@@ -162,17 +150,16 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 		openWhenReady: deepLink?.silenceFree === true,
 		onReady: () => {
 			stopMix();
-			selectionControllerRef.current?.selectPlaybackTab("silence");
+			selectionEngine.selectPlaybackTab("silence");
 		},
-		onUnavailable: () =>
-			selectionControllerRef.current?.selectPlaybackTab("normal"),
+		onUnavailable: () => selectionEngine.selectPlaybackTab("normal"),
 		onActionError: setActionError,
 	});
 	const silence = useSilenceFreePlayback({
 		mediaUrl: removal.mediaUrl,
 		volume,
 		playbackRate,
-		onLoopDisabled: () => loopDisableRef.current(),
+		onLoopDisabled: selectionEngine.disableLoop,
 	});
 	// Destructured: passing `silence.audioRef` to `ref` would make the compiler
 	// treat every other field of `silence` as a ref.
@@ -196,36 +183,16 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 			stopSessionPlayback();
 		},
 	});
-	const selectionController = useSessionSelectionController({
-		sessionId: props.sessionId,
-		manifest: selectionManifest,
-		deepLink,
-		normal,
-		silence,
-		clipEditorRef,
-		loopDisableRef,
-		lastPlaybackRef,
-	});
-	useEffect(() => {
-		selectionControllerRef.current = selectionController;
-	});
-
-	const {
-		selection,
-		playbackTab,
-		loopSelection,
-		selectionHint,
-		previewing,
-		changeSelection,
-		resetSelection,
-		seekActive,
-		toggleActivePreview,
-		changeLoopSelection,
-		setSelectionEdgeFromPlayhead,
-		setNearestEdgeFromPlayhead,
-		selectPlaybackTab,
-		rememberActivePlayback,
-	} = selectionController;
+	const { loopSelection, playbackTab, previewing, selection, selectionHint } =
+		useSessionSelectionController({
+			engine: selectionEngine,
+			sessionId: props.sessionId,
+			manifest: selectionManifest,
+			deepLink,
+			normal,
+			silence,
+			clipEditorRef,
+		});
 	const showChannelMixTab = Boolean(channelMix.mix?.tracks.length);
 	const [mixChosen, setMixChosen] = useState(false);
 	const activePlaybackTab = visiblePlaybackTab(
@@ -258,18 +225,18 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 	const seekSilence = (position: number) =>
 		silence.seek(position, selection, loopSelection);
 	const togglePlay = () => {
-		rememberActivePlayback("normal");
+		selectionEngine.rememberActivePlayback("normal");
 		stopMix();
 		normal.togglePlay(selection, loopSelection);
 	};
 	const toggleSilencePlay = () => {
-		rememberActivePlayback("silence");
+		selectionEngine.rememberActivePlayback("silence");
 		stopMix();
 		silence.togglePlay(selection, loopSelection);
 	};
 	const toggleActivePreviewWithMix = () => {
 		stopMix();
-		toggleActivePreview();
+		selectionEngine.toggleActivePreview();
 	};
 	const selectPlaybackTabFromTabs = (tab: "normal" | "silence" | "mix") => {
 		if (tab === "mix") {
@@ -279,7 +246,7 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 		}
 		setMixChosen(false);
 		stopMix();
-		selectPlaybackTab(tab);
+		selectionEngine.selectPlaybackTab(tab);
 	};
 	const selectPlaybackChannel = (channelId: string | null) => {
 		const next = isolateSessionChannel(normalizedSegments, channelId);
@@ -517,8 +484,8 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 							onPlaybackRateChange={setPlaybackRate}
 							onBeforePlay={stopSessionPlayback}
 							onRegisterStop={registerMixStop}
-							onPlaybackUse={rememberLastPlayback}
-							onPlaybackClear={clearLastPlayback}
+							onPlaybackUse={selectionEngine.rememberPlayback}
+							onPlaybackClear={selectionEngine.forgetPlayback}
 						/>
 					</TabPanel>
 				</Tabs>
@@ -559,22 +526,24 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 							? (deepLinkedPositionMs ?? undefined)
 							: undefined
 					}
-					onSelectionChange={changeSelection}
+					onSelectionChange={selectionEngine.changeSelection}
 					positionMs={activeDisplayedPositionMs}
-					onSeek={seekActive}
+					onSeek={selectionEngine.seekActive}
 					onSeekPreview={
 						playbackTab === "silence"
 							? setSilenceSeekPreviewMs
 							: setSeekPreviewMs
 					}
-					onSetEdgeFromPlayhead={setSelectionEdgeFromPlayhead}
-					onSetNearestEdgeFromPlayhead={setNearestEdgeFromPlayhead}
+					onSetEdgeFromPlayhead={selectionEngine.setSelectionEdgeFromPlayhead}
+					onSetNearestEdgeFromPlayhead={
+						selectionEngine.setNearestEdgeFromPlayhead
+					}
 					edgeHint={selectionHint}
-					onReset={resetSelection}
+					onReset={selectionEngine.resetSelection}
 					onPreview={toggleActivePreviewWithMix}
 					previewing={previewing}
 					loop={loopSelection}
-					onLoopChange={changeLoopSelection}
+					onLoopChange={selectionEngine.changeLoopSelection}
 					silenceFree={playbackTab === "silence"}
 				/>
 
@@ -590,7 +559,8 @@ export function LogicalSessionPlayer(props: { sessionId: string }) {
 						minValue={0}
 						maxValue={Math.max(1, activeDurationMs)}
 						onChange={(value) => {
-							if (Array.isArray(value)) changeSelection([value[0], value[1]]);
+							if (Array.isArray(value))
+								selectionEngine.changeSelection([value[0], value[1]]);
 						}}
 					/>
 				)}

@@ -24,6 +24,7 @@ export function useSilenceFreePlayback(options: SilenceFreeOptions) {
 	useEffect(() => () => engine.dispose(), [engine]);
 
 	return {
+		engine,
 		audioRef: engine.audioRef,
 		...snapshot,
 		setSeekPreviewMs: engine.setSeekPreviewMs,
