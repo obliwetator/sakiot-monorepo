@@ -226,6 +226,16 @@ pub(crate) async fn teardown_voice_session_with_operation(
     }
 
     refresh_active_voice_connection_gauge(data, Some(&manager)).await;
+    // Reconciliation tears an empty guild down every minute, and without a
+    // call the bot's connection did not change: there is nothing to record.
+    if !had_call {
+        return VoiceTeardownReport {
+            manager_missing: false,
+            had_call,
+            connected_after,
+            remove_error,
+        };
+    }
     let completed_at_ms = chrono::Utc::now().timestamp_millis();
     let owner = runtime
         .as_ref()
@@ -242,9 +252,7 @@ pub(crate) async fn teardown_voice_session_with_operation(
     let trigger = operation
         .map(|operation| operation.trigger.as_str())
         .unwrap_or("disconnect");
-    let outcome = if !had_call {
-        "not_connected"
-    } else if connected_after {
+    let outcome = if connected_after {
         "disconnect_failed"
     } else {
         "disconnected"

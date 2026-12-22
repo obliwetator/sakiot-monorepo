@@ -20,6 +20,7 @@ use serenity::prelude::{RwLock, TypeMap};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use tokio::time::Instant;
 
+use crate::events::voice::VoiceDisconnectOutcome;
 use crate::events::voice_receiver::{DepartureNotify, Terminable, signal_departure};
 use crate::runtime::{BotRole, RuntimeConfig, RuntimeState, RuntimeStateKey};
 
@@ -149,7 +150,7 @@ impl ConnectedBot {
         }
     }
 
-    async fn leave(&self, pool: &PgPool) -> crate::events::voice::VoiceDisconnectOutcome {
+    async fn leave(&self, pool: &PgPool) -> VoiceDisconnectOutcome {
         crate::events::voice::disconnect_voice_channel(&self.data, pool, GUILD).await
     }
 }
@@ -221,6 +222,28 @@ async fn a_lease_another_bot_holds_never_sends_a_leave(pool: PgPool) {
     let outcome = bot.leave(&pool).await;
     assert!(outcome.success());
     assert!(channels_sent(&mut bot.sent).is_empty());
+}
+
+/// Reconciliation tears an empty guild down again every minute. Only the
+/// leave that ended a call is worth a row.
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn a_teardown_without_a_call_records_nothing(pool: PgPool) {
+    let bot = ConnectedBot::new("a", Duration::ZERO).await;
+    crate::deployment::upsert_instance(&pool, &bot.runtime)
+        .await
+        .unwrap();
+    crate::deployment::claim_voice_session(&pool, &bot.runtime, GUILD, ChannelId::new(50))
+        .await
+        .unwrap();
+    assert_eq!(bot.leave(&pool).await, VoiceDisconnectOutcome::Disconnected);
+    assert_eq!(bot.leave(&pool).await, VoiceDisconnectOutcome::NotConnected);
+
+    let outcomes =
+        sqlx::query_scalar::<_, String>("SELECT outcome FROM voice_connection_events ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(outcomes, ["disconnected"]);
 }
 
 /// `release_disconnected_lease` and the voice-connection gauge both no-op
