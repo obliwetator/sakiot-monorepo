@@ -4,13 +4,16 @@ use crate::{
     Custom,
     cast::ToI64,
     database::{DbResult, runtime},
+    runtime::RuntimeState,
 };
 use serenity::all::GuildId;
-use std::time::Duration;
+use serenity::prelude::{RwLock, TypeMap};
+use sqlx::{Pool, Postgres};
+use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, time::Instant};
 use tracing::warn;
 
-fn startup_expired(runtime: &crate::runtime::RuntimeState, elapsed: Duration) -> bool {
+fn startup_expired(runtime: &RuntimeState, elapsed: Duration) -> bool {
     runtime.config().pod_name.is_some()
         && !runtime.is_draining()
         && !runtime.admission().activated
@@ -39,7 +42,12 @@ pub(crate) fn start(
                 tracing::error!("bot startup deadline exceeded");
                 return; // The supervisor treats unexpected heartbeat exit as fatal.
             }
-            match tokio::time::timeout(Duration::from_secs(9), heartbeat(&custom)).await {
+            match tokio::time::timeout(
+                Duration::from_secs(9),
+                heartbeat(&custom.pool, runtime, &custom.data),
+            )
+            .await
+            {
                 Ok(Ok(())) => continue,
                 Ok(Err(e)) => warn!(error=%e,"bot heartbeat failed"),
                 Err(_) => warn!("bot heartbeat timed out"),
@@ -64,18 +72,16 @@ async fn media_writable() -> bool {
     tokio::fs::remove_file(path).await.is_ok()
 }
 
-async fn heartbeat(custom: &Custom) -> DbResult<()> {
-    let runtime = &custom.runtime;
+async fn heartbeat(
+    pool: &Pool<Postgres>,
+    runtime: &RuntimeState,
+    data: &Arc<RwLock<TypeMap>>,
+) -> DbResult<()> {
     let media = media_writable().await;
     if !media {
         warn!("recording storage is not writable");
     }
-    let manager = custom
-        .data
-        .read()
-        .await
-        .get::<songbird::SongbirdKey>()
-        .cloned();
+    let manager = data.read().await.get::<songbird::SongbirdKey>().cloned();
     let calls: Vec<_> = manager
         .as_ref()
         .map(|m| m.iter().collect())
@@ -99,7 +105,7 @@ async fn heartbeat(custom: &Custom) -> DbResult<()> {
             confirmed.push(entry.key().to_i64());
         }
     }
-    let renewed = runtime::heartbeat(&custom.pool, runtime, media, &confirmed).await?;
+    let renewed = runtime::heartbeat(pool, runtime, media, &confirmed).await?;
     for (id, call) in calls {
         let guild = GuildId::new(id.0.get());
         if renewed.contains(&guild.to_i64()) {
@@ -116,7 +122,7 @@ async fn heartbeat(custom: &Custom) -> DbResult<()> {
                 "lost voice lease, detaching local recorder"
             );
             crate::events::voice_receiver::notify_voice_session_ended(
-                &custom.data,
+                data,
                 guild,
                 chrono::Utc::now().timestamp_millis(),
                 crate::events::voice_receiver::DepartureNotify::Caller,
@@ -128,13 +134,27 @@ async fn heartbeat(custom: &Custom) -> DbResult<()> {
             runtime.reconcile.notify_one();
         }
     }
+    // A failed release leaves the lease of a call that is already gone. No
+    // heartbeat renews it, and routing skips a guild whose lease has expired
+    // until it is cleared here.
+    for guild in runtime.expired_leases() {
+        let has_call = manager.as_ref().is_some_and(|m| m.get(guild).is_some());
+        if !has_call && !runtime.joins.contains_key(&guild) && runtime.drop_expired_lease(guild) {
+            warn!(
+                guild_id = guild.get(),
+                "cleared an expired voice lease without a call"
+            );
+            runtime.reconcile.notify_one();
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{BotRole, RuntimeConfig, RuntimeState};
+    use crate::runtime::{BotRole, RuntimeConfig};
+
     #[tokio::test]
     async fn losing_an_old_call_cannot_detach_a_new_generation() {
         let manager = songbird::Songbird::serenity();
@@ -146,6 +166,37 @@ mod tests {
         let new = manager.get_or_insert(guild);
         manager.forget_local(guild.into(), &old);
         assert!(std::sync::Arc::ptr_eq(&new, &manager.get(guild).unwrap()));
+    }
+
+    /// Losing the database can end a call before its lease is released. Once
+    /// the lease has expired, routing waits for the heartbeat to clear it.
+    #[sqlx::test(migrations = "../sakiot-db/migrations")]
+    async fn an_expired_lease_without_a_call_is_dropped(pool: sqlx::PgPool) {
+        let runtime = RuntimeState::new(RuntimeConfig {
+            instance_id: "bot".into(),
+            grpc_address: None,
+            initial_role: BotRole::Active,
+            drain_timeout: Duration::from_secs(60),
+            pod_name: None,
+            release_id: None,
+            image_revision: None,
+        });
+        let manager = songbird::Songbird::serenity();
+        manager.initialise_client_data(1, serenity::all::UserId::new(7));
+        let data = Arc::new(RwLock::new(TypeMap::new()));
+        data.write().await.insert::<songbird::SongbirdKey>(manager);
+        let (expired, fresh, joining) = (GuildId::new(1), GuildId::new(2), GuildId::new(3));
+        let long_ago = Instant::now() - Duration::from_secs(111);
+        runtime.leases.insert(expired, long_ago);
+        runtime.leases.insert(fresh, Instant::now());
+        runtime.leases.insert(joining, long_ago);
+        runtime.joins.insert(joining, Instant::now());
+
+        heartbeat(&pool, &runtime, &data).await.unwrap();
+
+        assert!(!runtime.leases.contains_key(&expired));
+        assert!(runtime.leases.contains_key(&fresh));
+        assert!(runtime.leases.contains_key(&joining));
     }
 
     #[test]

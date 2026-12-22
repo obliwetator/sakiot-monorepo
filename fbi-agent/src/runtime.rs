@@ -132,6 +132,10 @@ impl RuntimeConfig {
     }
 }
 
+/// How long after a renewal this bot trusts its own copy of a voice lease.
+/// PostgreSQL lets another bot take the lease after 120 seconds.
+const LEASE_FRESH_FOR: Duration = Duration::from_secs(110);
+
 #[derive(Debug)]
 pub struct RuntimeState {
     admission: Mutex<Admission>,
@@ -224,7 +228,23 @@ impl RuntimeState {
     pub(crate) fn lease_fresh(&self, guild: GuildId) -> bool {
         self.leases
             .get(&guild)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(110))
+            .is_some_and(|at| at.elapsed() < LEASE_FRESH_FOR)
+    }
+
+    /// Guilds whose lease this bot let expire.
+    pub(crate) fn expired_leases(&self) -> Vec<GuildId> {
+        self.leases
+            .iter()
+            .filter(|lease| lease.elapsed() >= LEASE_FRESH_FOR)
+            .map(|lease| *lease.key())
+            .collect()
+    }
+
+    /// Forgets the guild's lease unless it was renewed in the meantime.
+    pub(crate) fn drop_expired_lease(&self, guild: GuildId) -> bool {
+        self.leases
+            .remove_if(&guild, |_, at| at.elapsed() >= LEASE_FRESH_FOR)
+            .is_some()
     }
 
     #[cfg(test)]

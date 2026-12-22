@@ -302,13 +302,25 @@ async fn current_songbird_channel(
     }
 }
 
+/// Whether this bot still owns the guild's call. A failed lookup says nothing
+/// about the owner, so the bot's own copy of the lease decides: no other bot
+/// can claim the guild while that is fresh.
 async fn owns_call(
     pool: &Pool<Postgres>,
     runtime: &crate::runtime::RuntimeState,
     guild: GuildId,
 ) -> bool {
-    matches!(crate::deployment::active_lease_owner(pool, guild).await,
-        Ok(Some(owner)) if owner==runtime.config().instance_id && runtime.lease_fresh(guild))
+    let may_own = match crate::deployment::active_lease_owner(pool, guild).await {
+        Ok(owner) => owner.as_ref() == Some(&runtime.config().instance_id),
+        Err(err) => {
+            warn!(
+                guild_id = guild.get(),
+                "voice lease lookup failed, trusting the local lease: {}", err
+            );
+            true
+        }
+    };
+    may_own && runtime.lease_fresh(guild)
 }
 
 async fn release_disconnected_lease(
