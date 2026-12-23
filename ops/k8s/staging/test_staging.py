@@ -174,7 +174,8 @@ class Contracts(unittest.TestCase):
             obj.pods.return_value = []
             obj.kube.return_value = '{"items":[]}'
             obj.configs.return_value = CONFIG
-            original = st.render_record(RELEASE, CONFIG, None)
+            obj.deployment.side_effect = lambda name, rel: {"name": name, "sha": rel["sha"]}
+            original = st.render_record(RELEASE, CONFIG, None, {"bot": "as first applied"})
             st.preview.save(st.STATE/"pending", original)
             key = st.promote(original)
             obj.rollout_primary.side_effect = RuntimeError("rollout failed")
@@ -187,21 +188,52 @@ class Contracts(unittest.TestCase):
                 st.operate(obj, "deploy", dict(new, sha="e"*40))
             obj.rollout_primary.side_effect = None
             self.assertEqual(st.operate(obj, "rollback"), original)
+            self.assertFalse(obj.rollout_primary.call_args.kwargs["migrate"])
+            self.assertEqual(obj.rollout_primary.call_args.args[0]["deployments"], original["deployments"])
             self.assertIsNone(st.read("pending"))
             self.assertEqual(st.read("verified"), key)
 
-    def test_renderer_upgrade_does_not_erase_history_or_authorize_incompatible_replay(self):
+    def test_renderer_upgrade_replays_only_the_deployments_it_saved(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(st, "STATE", Path(tmp)):
             old = dict(RELEASE, templates="f"*64)
-            record = st.render_record(old, CONFIG, None)
+            saved = {name: {"saved": name} for name in st.APPS}
+            record = st.render_record(old, CONFIG, None, saved)
             st.preview.save(st.STATE / "pending", record)
             key = st.promote(record)
             self.assertEqual(st.receipt(key), record)
+            self.assertEqual(st.restorable(st.receipt(key), LEDGER), record)
+            obj = stack()
+            self.assertEqual(obj.desired("bot", st.live(record)), {"saved": "bot"})
+            # A record from before deployments were saved needs its renderer.
+            bare = {k: v for k, v in record.items() if k != "deployments"}
             with self.assertRaises(ValueError):
-                manifest.validate(st.receipt(key)["release"])
+                st.restorable(bare, LEDGER)
+            self.assertEqual(st.restorable(dict(bare, release=RELEASE), LEDGER)["release"], RELEASE)
+            current = st.live(dict(bare, release=RELEASE))
+            self.assertEqual(obj.desired("bot", current), obj.deployment("bot", current))
             st.preview.save(st.STATE / key, dict(record, config={}))
             with self.assertRaises(RuntimeError):
                 st.receipt(key)
+
+    def test_rollback_crosses_only_reviewed_migrations(self):
+        added = {"20260101000000": "d"*96}
+        ahead = dict(LEDGER, **added)
+        self.assertTrue(st.reversible(LEDGER, LEDGER))
+        self.assertFalse(st.reversible(ahead, LEDGER))
+        with patch.object(Path, "read_text", return_value=json.dumps(added)):
+            self.assertTrue(st.reversible(ahead, LEDGER))
+            self.assertFalse(st.reversible(LEDGER, ahead))
+            self.assertFalse(st.reversible(ahead, {}))
+            self.assertFalse(st.reversible(ahead, {"00000000000000": "x"*96}))
+            self.assertFalse(st.reversible(dict(LEDGER, **{"20260101000000": "e"*96}), LEDGER))
+            self.assertFalse(st.reversible(dict(ahead, **{"20260102000000": "d"*96}), LEDGER))
+
+    def test_missing_collector_blocks_everything_but_rollback(self):
+        with patch.object(st.shadow.preview, "run", return_value="null "):
+            for action in ("deploy", "cutover", "verify"):
+                with self.assertRaises(ValueError):
+                    st.collector(action)
+            self.assertIsNone(st.collector("rollback"))
 
     def test_backup_precedes_append_and_failure_stops_job(self):
         obj = stack()

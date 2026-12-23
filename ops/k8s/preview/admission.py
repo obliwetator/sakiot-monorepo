@@ -108,7 +108,9 @@ def snapshot(run, state, target):
                     raise RuntimeError("unexpected replica count")
                 pending = (status.get("observedGeneration") != meta["generation"]
                            or status.get("updatedReplicas") != 1)
-                if ns != target and (pending or status.get("availableReplicas") != 1):
+                # Production never waits for a broken staging or preview. What
+                # they run, or may still start, is charged against the budget.
+                if target not in (ns, PROD) and (pending or status.get("availableReplicas") != 1):
                     raise Busy("finish interrupted deployment in " + ns)
                 if pending and item["spec"]["strategy"]["type"] == "RollingUpdate":
                     # The controller may still create a replacement after a

@@ -196,13 +196,16 @@ class Production(unittest.TestCase):
             self.enterContext(patch.object(p, name, value))
         p.MARKER.touch()
         p.SITE.symlink_to(p.ROUTE)
-        before = dict(candidate(), sha="b"*40)
-        first = dict(release=before, config=CONFIG, staging="a"*64, previous=None)
+        # Made by a renderer that has changed since.
+        before = dict(candidate(), sha="b"*40, templates="f"*64)
+        first = dict(release=before, config=CONFIG, staging="a"*64, previous=None,
+                     deployments={name: {"saved": name} for name in st.APPS})
         p.promote(first)
         stack_mock = Mock()
         stack_mock.kube.return_value = '{"items":[]}'
         stack_mock.configs.return_value = CONFIG
         stack_mock.changed.return_value = False
+        stack_mock.deployment.side_effect = lambda name, rel: {"name": name, "sha": rel["sha"]}
         stack_mock.rollout.side_effect = RuntimeError("interrupted")
         stage = st.manifest.select(catalog(), SHA, "123")
         with (patch.object(p, "staged", return_value=("b"*64, stage)), patch.object(st, "units", return_value=[]),
@@ -216,12 +219,35 @@ class Production(unittest.TestCase):
             current = p.operate(stack_mock, "deploy", candidate())
             self.assertEqual(current["previous"], st.digest(first))
             self.assertIsNone(p.read("pending"))
-            with patch.object(p, "ledger", return_value={}), self.assertRaisesRegex(RuntimeError, "schema"):
-                p.operate(stack_mock, "rollback", before["sha"])
+            added = {"20261225000000": "b"*96}
+            with patch.object(p, "ledger", return_value={**LEDGER, **added}):
+                with self.assertRaisesRegex(RuntimeError, "schema"):
+                    p.operate(stack_mock, "rollback", before["sha"])
+                with patch.object(st, "reversible", return_value=True):
+                    self.assertEqual(p.rollback_target(p.read("verified"), None, before["sha"]), first)
             restored = p.operate(stack_mock, "rollback", before["sha"])
             self.assertEqual(restored["release"], before)
+            self.assertEqual(restored["deployments"], first["deployments"])
+            self.assertEqual(stack_mock.rollout.call_args.args[0]["deployments"], first["deployments"])
+            self.assertFalse(stack_mock.rollout.call_args.kwargs["migrate"])
             self.assertEqual(restored["previous"], st.digest(current))
             self.assertEqual(p.record(p.read("verified")), restored)
+
+    def test_only_rollback_survives_missing_metrics(self):
+        obj = stack()
+        obj.bot_ready = Mock(return_value=True)
+        obj.verify = obj.check_route = Mock()
+        obj.changed = Mock(return_value=False)
+        data = dict(candidate(), config=CONFIG)
+        with (patch.object(p, "ledger", return_value=LEDGER),
+              patch.object(st, "wait_for", side_effect=RuntimeError("metrics missing"))):
+            with self.assertRaisesRegex(RuntimeError, "metrics"):
+                obj.verify_all(data)
+            obj.monitored = False
+            obj.verify_all(data)
+            obj.changed.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "template"):
+                obj.verify_all(data)
 
     def test_fallback_keeps_lock_on_route_failure(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -307,9 +333,11 @@ class Production(unittest.TestCase):
         obj = Mock()
         obj.owned.return_value = False
         obj.configs.return_value = CONFIG
+        obj.deployment.side_effect = lambda name, rel: {"name": name}
         stage = st.manifest.select(catalog(), SHA, "123")
 
-        def rollout(live, attempt, first):
+        def rollout(live, attempt, first, migrate):
+            self.assertTrue(migrate)
             self.assertTrue(first)
             self.assertTrue(p.MARKER.exists())
             self.assertEqual(live["config"], CONFIG)
@@ -346,3 +374,23 @@ class Production(unittest.TestCase):
                 a.snapshot(run, Path(tmp), "preview-one")
             counts, _ = a.snapshot(run, Path(tmp), a.PROD)
             self.assertEqual(counts[a.PROD, "web"], 2)
+
+    def test_broken_staging_never_blocks_production(self):
+        def run(cmd, **kwargs):
+            if cmd[0] == "systemctl":
+                return ""
+            items = []
+            for app, status in (("bot", dict(observedGeneration=2, updatedReplicas=1, availableReplicas=0)),
+                                ("web", dict(observedGeneration=1, updatedReplicas=1, availableReplicas=1))):
+                meta = dict(namespace=a.STAGE, name=app, generation=2, labels={"app": app})
+                if cmd[2] == "pods":
+                    items.append(dict(metadata=meta, status=dict(phase="Running")))
+                else:
+                    items.append(dict(metadata=meta, status=status,
+                                      spec=dict(strategy={"type": "RollingUpdate"}, replicas=1)))
+            return json.dumps({"items": items})
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(a.Busy, "interrupted"):
+                a.snapshot(run, Path(tmp), "preview-one")
+            counts, _ = a.snapshot(run, Path(tmp), a.PROD)
+            self.assertEqual((counts[a.STAGE, "bot"], counts[a.STAGE, "web"]), (1, 2))

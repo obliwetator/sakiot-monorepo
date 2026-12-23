@@ -59,8 +59,10 @@ output containing environment settings, and private recordings out of CI.
    then repeat **cutover** and **verify** before setting `STAGING_RUNTIME=k3s`.
    This setting enables automatic k3s staging deployments for future pushes.
    Changing the variable alone never switches the host.
-5. Record a baseline and observe for at least 14 days without unexplained
-   incidents. Check scheduling, pod RSS, CPU contention, disk and database
+5. Record a baseline and observe for 48 hours. Almost nobody uses staging, so
+   this only shows that nothing crashes, restarts or leaks, and a longer wait
+   adds nothing. The [speaker check](#single-operator-checks) covers calls.
+   Check scheduling, pod RSS, CPU contention, disk and database
    waits, migration recovery, archive restoration, old assets, cold pulls,
    alerts and backup recovery. Rehearse restore on a disposable node. Arrange
    any real reboot separately with all recordings idle. A failed check or
@@ -128,8 +130,12 @@ If only publication failed, **verify** republishes the current record.
 Do not blindly repeat rollback as it can change which release is active.
 
 - **rollback** restores the last verified set after a failed rollout,
-  otherwise its predecessor. It requires the same schema, matching installed
-  renderer and retained immutable configuration Secrets. Recheck with
+  otherwise its predecessor. It reapplies the Deployments saved in that record
+  with their retained immutable configuration Secrets, whatever the installed
+  renderer. Records from before Deployments were saved still need the renderer
+  that made them. Migrations applied since must all be listed in the reviewed
+  [expansions](../production/README.md#normal-releases-and-recovery). A stopped
+  collector does not block it. Recheck with
   **verify** before resuming k3s. Retry a pending deployment with the same
   catalog and configuration. If an applied migration blocks rollback, fix
   forward with a reviewed CI push targeting the exact new ledger. Investigate

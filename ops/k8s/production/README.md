@@ -122,7 +122,9 @@ release still needs staging verified at the same commit.
   overlapping workers, drainers and the systemd fallback. Record only approved
   additive versions as 14-digit keys with exact SHA-384 migration checksums in
   `expansions.json` and refresh the installed engine. The initial list is
-  empty. Defer contract changes. Never reverse the database automatically.
+  empty. Rollback and fallback trust the same list, so an entry promises that
+  every older release still works on the new schema. Never list a contract
+  change. Never reverse the database automatically.
 - If an operation fails, pause new releases, inspect pending and verified
   state and allow running Jobs to finish. For a normal interrupted deployment
   retry the same catalog and configuration. If only GHCR publication failed,
@@ -130,11 +132,18 @@ release still needs staging verified at the same commit.
   **fallback**. Preserve all active voice owners until the window is quiet.
 - Use [Roll back production](../../../.github/workflows/rollback.yml) on main
   in k3s mode with a prior verified release tag and schema override disabled.
-  The host resolves the historical receipt, validates the renderer, checks
-  the ledger and reuses retained immutable Secrets. It can restore the current
-  verified release after a failed rollout. If compatibility fails, fix forward.
+  The host resolves the historical receipt and reapplies the exact Deployments
+  saved in it, with their retained immutable Secrets. A refreshed engine cannot
+  change or block them. Network policies, volumes and the nginx site stay at
+  the installed version. Later migrations are allowed only when all of them
+  are in `expansions.json`, otherwise fix forward. Rollback also works with
+  staging broken, the collector or Prometheus down, or little free disk, and
+  warns when it could not verify metrics. It can restore the current verified
+  release after a failed rollout. It waits for a staging or preview operation
+  that is already running to release the host lock.
 - For engine **fallback**, pause, remove previews, confirm the saved systemd
-  release, original site and identical ledger, and wait for no calls. Run
+  release, original site and a ledger that is identical or has only reviewed
+  expansions on top, and wait for no calls. Run
   the manual production workflow on main. It restores bot eligibility,
   waits for idle k3s bots to exit, verifies legacy web, restores nginx and
   checks the legacy route before removing the marker. Confirm the site,

@@ -103,6 +103,8 @@ class Production(st.Staging):
     rolling = True
     dev_status = ("401", "404")
     config_revision = ""
+    # A rollback proceeds without metrics, everything else requires them.
+    monitored = True
 
     @property
     def state(self):
@@ -152,7 +154,7 @@ class Production(st.Staging):
 
     def changed(self, name, data):
         old = self.app("get", "deployment", name, "--ignore-not-found", "-o", "json")
-        return not old or not st.same_component(json.loads(old), self.deployment(name, data))
+        return not old or not st.same_component(json.loads(old), self.desired(name, data))
 
     def overlap(self, name, data):
         pods = self.pods(name)
@@ -162,7 +164,7 @@ class Production(st.Staging):
             return max(1, len(pods))
         if len(pods) < 2:
             return len(pods) + 1
-        desired = self.deployment(name, data)["spec"]["template"]["spec"]["containers"][0]
+        desired = self.desired(name, data)["spec"]["template"]["spec"]["containers"][0]
         for pod in pods:
             meta = pod["metadata"]
             c = pod["spec"]["containers"][0]
@@ -175,7 +177,7 @@ class Production(st.Staging):
     def apply_component(self, name, data):
         if name in ("web", "bot"):
             capacity(**{name + "s": self.overlap(name, data)})
-        self.app("apply", obj=self.deployment(name, data))
+        self.app("apply", obj=self.desired(name, data))
         if name == "bot":
             st.wait_for(lambda: self.bot_ready(data), "production bot failed admission", 620)
         else:
@@ -189,7 +191,7 @@ class Production(st.Staging):
             raise RuntimeError("unexpected production simulator response")
 
     def verify_all(self, data):
-        if ledger() != data["migrations"] or not self.bot_ready(data):
+        if not st.reversible(ledger(), data["migrations"]) or not self.bot_ready(data):
             raise RuntimeError("production schema or bot admission failed")
         for name in ("web", "frontend"):
             self.verify(name, data)
@@ -203,14 +205,19 @@ class Production(st.Staging):
                 return True
             except RuntimeError:
                 return False
-        st.wait_for(exported, "production application metrics missing", 180)
+        try:
+            st.wait_for(exported, "production application metrics missing", 180)
+        except RuntimeError as exc:
+            if self.monitored:
+                raise
+            print("warning:", exc, file=sys.stderr)
 
     def migrate(self, data, attempt):
         current = ledger()
         if st.migration_needed(current, data["migrations"]):
             # Unknown or destructive migrations remain forbidden while the
             # old systemd binaries and live drainers must remain compatible.
-            approved = json.loads((HERE / "expansions.json").read_text())
+            approved = json.loads(st.EXPANSIONS.read_text())
             if any(approved.get(v) != h for v, h in data["migrations"].items() if v not in current):
                 raise RuntimeError("unreviewed migration, require an additive compatibility review")
             RUN(["runuser", "-u", "sakiot", "--", "env", "SAKIOT_ENV_FILE=/etc/sakiot/production.env",
@@ -219,9 +226,10 @@ class Production(st.Staging):
         if ledger() != data["migrations"]:
             raise RuntimeError("production migration verification failed")
 
-    def rollout(self, data, attempt, first):
+    def rollout(self, data, attempt, first, migrate=True):
         self.task("stage", data, attempt)
-        self.migrate(data, attempt)
+        if migrate:
+            self.migrate(data, attempt)
         self.apply_component("frontend", data)
         if first:
             quiet()
@@ -274,7 +282,7 @@ def staged():
         raise RuntimeError("require completed k3s staging deployment")
     key = st.read("verified")
     value = st.receipt(key)
-    data = dict(value["release"], config=value["config"])
+    data = st.live(value)
     stack = st.Staging()
     stack.verify_all(data)
     stack.metrics(data)
@@ -331,7 +339,8 @@ def initial(stack, data):
 
 def fallback(stack):
     info = read("legacy")
-    if not info or any(info.get(k) != v for k, v in legacy_info().items()) or info["migrations"] != ledger():
+    if (not info or any(info.get(k) != v for k, v in legacy_info().items())
+            or not st.reversible(ledger(), info["migrations"])):
         raise RuntimeError("saved systemd release, vhost or schema changed")
     quiet()
     owned = stack.owned()
@@ -368,9 +377,10 @@ def rollback_target(key, pending, sha):
         seen.add(key)
         item = record(key)
         if item["release"]["sha"] == sha:
-            release.validate(item["release"])
-            if item["release"]["migrations"] != ledger():
-                raise RuntimeError("rollback requires identical schema")
+            if not item.get("deployments"):
+                release.validate(item["release"])
+            if not st.reversible(ledger(), item["release"]["migrations"]):
+                raise RuntimeError("rollback crosses a schema change not reviewed as additive, fix forward")
             return item
         key = item["previous"]
     raise RuntimeError("no matching prior verified production release")
@@ -394,7 +404,7 @@ def operate(stack, action, request):
         item = record(key)
         if pending and st.digest(pending) != key:
             raise RuntimeError("finish the pending release first")
-        stack.verify_all(dict(item["release"], config=item["config"]))
+        stack.verify_all(st.live(item))
         if shadow.archive_enabled(configuration()):
             pod = stack.current("web")["metadata"]["name"]
             output = RUN(["kubectl", "-n", NS, "exec", pod, "-c", "web", "--",
@@ -405,9 +415,11 @@ def operate(stack, action, request):
             promote(item)
         return item
 
+    deployments = None
     if action == "rollback":
         target = rollback_target(key, pending, request)
         data, configs, source = target["release"], target["config"], target["staging"]
+        deployments = target.get("deployments")
         for ref in configs.values():
             stack.kube("get", "secret", ref, "-o", "name")
     else:
@@ -438,18 +450,21 @@ def operate(stack, action, request):
         configs = stack.configs(values)
         if pending and pending["config"] != configs:
             raise RuntimeError("pending production configuration changed")
-    item = dict(release=data, config=configs, staging=source, previous=key)
+    if not deployments:
+        rendered = dict(data, config=configs)
+        deployments = {name: stack.deployment(name, rendered) for name in st.APPS}
+    item = dict(release=data, config=configs, staging=source, previous=key, deployments=deployments)
     if key:
         prior = record(key)
         if prior["release"] == data and prior["config"] == configs:
             item = prior
-    live = dict(data, config=configs)
+    live = st.live(item)
     # Reject oversized overlaps before touching the database or serving new assets.
     if not first:
         capacity(webs=stack.overlap("web", live))
         capacity(bots=stack.overlap("bot", live))
     preview.save(STATE / "pending", item)
-    stack.rollout(live, secrets.token_hex(8), first)
+    stack.rollout(live, secrets.token_hex(8), first, migrate=action != "rollback")
     promote(item)
     return item
 
@@ -474,6 +489,7 @@ def main():
     elif raw:
         raise ValueError("unexpected input")
     stack = Production()
+    stack.monitored = action != "rollback"
     account = pwd.getpwnam("sakiot")
     stack.uid, stack.gid = account.pw_uid, account.pw_gid
     if (not stack.uid or not stack.gid or MEDIA.resolve() != MEDIA or not any((MEDIA / "voice_recordings").iterdir())
@@ -484,9 +500,9 @@ def main():
         fcntl.flock(engine, fcntl.LOCK_EX)
         fcntl.flock(shared, fcntl.LOCK_EX)
         if action != "fallback":
-            if shutil.disk_usage(MEDIA).free < 10 * 1024**3:
+            if action != "rollback" and shutil.disk_usage(MEDIA).free < 10 * 1024**3:
                 raise RuntimeError("insufficient production disk space")
-            stack.collector = shadow.collector_address()
+            stack.collector = st.collector(action)
         result = operate(stack, action, request)
         if result:
             print(json.dumps(result, sort_keys=True))

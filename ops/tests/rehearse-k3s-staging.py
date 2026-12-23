@@ -174,6 +174,49 @@ def long_call(stack, media, release):
     print("Long call retained its lease and jam target through three updates, web interruption, retry and rollback")
 
 
+def rollback_after_upgrade(stack, release, tmp):
+    # An engine refresh changes the templates, a release adds a migration and
+    # the collector stops. The previous release must still come back exactly.
+    before = st.receipt(st.read("verified"))
+    env = {e["name"] for e in stack.current("bot")["spec"]["containers"][0]["env"]}
+    web = stack.current("web")["metadata"]["uid"]
+    render = stack.deployment
+
+    def newer(name, data):
+        obj = render(name, data)
+        if name == "bot":
+            obj["spec"]["template"]["spec"]["containers"][0]["env"].append(dict(name="NEW_SETTING", value="1"))
+        return obj
+
+    with patch.object(manifest, "templates", return_value="f"*64), patch.object(stack, "deployment", newer):
+        st.operate(stack, "deploy", dict(release, sha="7"*40, templates="f"*64,
+                                         revisions=dict(release["revisions"], bot="7"*40)))
+        changed = {e["name"] for e in stack.current("bot")["spec"]["containers"][0]["env"]}
+        assert changed - env == {"NEW_SETTING"}
+        docker("exec", "-i", DB, *lab["PSQL"], "-d", "sakiot_staging", data="""
+            INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+            VALUES (20991231000000, 'later', true, '\\xabababababababababababababababababababababababababababababababababababababababababababababababab', 1);
+        """)
+        policy = stack.kube("get", "networkpolicy", "collector", "-o", "jsonpath={.spec}")
+        stack.collector = None
+        try:
+            st.operate(stack, "rollback")
+        except RuntimeError as exc:
+            assert "not reviewed" in str(exc)
+        else:
+            raise AssertionError("rollback crossed an unreviewed migration")
+        approved = tmp / "expansions.json"
+        approved.write_text(json.dumps({"20991231000000": "ab"*48}))
+        with patch.object(st, "EXPANSIONS", approved):
+            restored = st.operate(stack, "rollback")
+            st.operate(stack, "verify", restored["release"]["sha"])
+    assert restored["release"] == before["release"] and restored["deployments"] == before["deployments"]
+    assert {e["name"] for e in stack.current("bot")["spec"]["containers"][0]["env"]} == env
+    assert stack.current("web")["metadata"]["uid"] == web
+    assert stack.kube("get", "networkpolicy", "collector", "-o", "jsonpath={.spec}") == policy
+    print("Rollback restored the saved deployment across a renderer change, a reviewed migration and a lost collector")
+
+
 def check_voice_policy(stack):
     policies = {p["metadata"]["name"]: p["spec"] for p in
                 json.loads(stack.kube("get", "networkpolicies", "-o", "json"))["items"]}
@@ -248,7 +291,8 @@ def exercise(tmp, release):
     database_drill(stack, release, configs)
     st.quiet()
     # The first handoff's legacy systemd operations are tested separately.
-    st.preview.save(tmp / "pending", st.render_record(release, configs, None))
+    rendered = {name: stack.deployment(name, dict(release, config=configs)) for name in st.APPS}
+    st.preview.save(tmp / "pending", st.render_record(release, configs, None, rendered))
     with patch.object(st, "switch"), patch.object(st, "legacy_unit", return_value="legacy"):
         stack.rollout_primary(dict(release, config=configs), "first", True)
     stack.rolling = False
@@ -294,6 +338,7 @@ def exercise(tmp, release):
     assert restored["release"]["sha"] == "2"*40
     print("Migration, TLS, release verification, three drains and rollback passed")
     long_call(stack, media, release)
+    rollback_after_upgrade(stack, release, tmp)
 
 
 if __name__ == "__main__":

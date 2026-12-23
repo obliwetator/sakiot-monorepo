@@ -30,6 +30,9 @@ LEGACY = Path("/etc/nginx/sites-available") / HOST
 ROUTE = LEGACY.with_name(HOST + "-k3s")
 WEB = "sakiot-staging-web.service"
 LABEL = "sakiot.io/primary-staging"
+APPS = ("frontend", "web", "bot")
+# Additive migrations reviewed against older releases, by version and SHA-384.
+EXPANSIONS = HERE.parent / "production/expansions.json"
 RUN = preview.run
 
 
@@ -65,6 +68,17 @@ def migration_needed(current, expected):
     if not current or sorted(current.items()) != sorted(expected.items())[:len(current)]:
         raise RuntimeError("refusing a changed, missing or out-of-order migration")
     return True
+
+
+def reversible(current, target):
+    # True when a release built for target can run on the current schema. Every
+    # later migration must be listed as additive in the reviewed expansions.
+    if current == target:
+        return True
+    if not target or sorted(current.items())[:len(target)] != sorted(target.items()):
+        return False
+    approved = json.loads(EXPANSIONS.read_text())
+    return all(approved.get(v) == h for v, h in current.items() if v not in target)
 
 
 def units(pattern):
@@ -187,6 +201,17 @@ def wait_for(check, message, seconds=150):
         time.sleep(3)
 
 
+def collector(action):
+    # Monitoring must never block a rollback. The installed policy stays.
+    try:
+        return shadow.collector_address()
+    except (RuntimeError, ValueError):
+        if action != "rollback":
+            raise
+        print("warning: collector unavailable, keeping its installed network policy", file=sys.stderr)
+        return None
+
+
 def volume(name, node):
     pv = shadow.volume(node)
     pv["metadata"] = dict(name="sakiot-primary-staging-" + name, labels={LABEL: "yes"})
@@ -283,6 +308,11 @@ class Staging(shadow.Shadow):
         obj["spec"]["template"]["metadata"]["annotations"] = {"sakiot.io/config": release["config"][name]}
         return obj
 
+    def desired(self, name, release):
+        # A recorded release is restored exactly as it ran. An installed
+        # renderer that changed since then cannot alter or block it.
+        return release.get("deployments", {}).get(name) or self.deployment(name, release)
+
     def owned(self):
         result = self.kube("get", "namespace", self.ns, "-o", "json", "--ignore-not-found")
         if not result:
@@ -319,9 +349,10 @@ class Staging(shadow.Shadow):
             bound = self.kube("get", "pvc", name, "-o", "jsonpath={.spec.volumeName}")
             if bound != "sakiot-primary-" + self.environment + "-" + name:
                 raise RuntimeError("unexpected primary PVC")
-        policy = self.collector_policy()
-        policy["spec"]["podSelector"] = dict(matchExpressions=[dict(key="app", operator="In", values=["web", "bot"])])
-        self.kube("apply", obj=policy)
+        if self.collector:
+            policy = self.collector_policy()
+            policy["spec"]["podSelector"] = dict(matchExpressions=[dict(key="app", operator="In", values=["web", "bot"])])
+            self.kube("apply", obj=policy)
         self.kube("apply", obj=dict(apiVersion="v1", kind="ConfigMap", metadata=dict(name="publisher"),
                                     data={"assets.py": (preview.HERE / "assets.py").read_text()}))
         auth = json.loads((preview.CONFIG / "docker.json").read_text())["auths"]["ghcr.io"]["auth"]
@@ -388,7 +419,8 @@ class Staging(shadow.Shadow):
               AND b.heartbeat_at>now()-interval '30 seconds'""") == "t"
 
     def apply_component(self, name, release):
-        obj = self.deployment(name, release)
+        # The first handoff changes the web template between its two stages.
+        obj = self.deployment(name, release) if self.standby or self.rolling else self.desired(name, release)
         if name == "bot":
             existing = self.app("get", "deployment", name, "--ignore-not-found", "-o", "json")
             changed = not existing or not same_component(json.loads(existing), obj)
@@ -401,7 +433,7 @@ class Staging(shadow.Shadow):
             self.verify(name, release)
 
     def verify_all(self, release):
-        if ledger() != release["migrations"] or not self.bot_ready(release):
+        if not reversible(ledger(), release["migrations"]) or not self.bot_ready(release):
             raise RuntimeError("staging schema or bot verification failed")
         for name in ("web", "frontend"):
             self.verify(name, release)
@@ -457,9 +489,10 @@ class Staging(shadow.Shadow):
         if ledger() != release["migrations"]:
             raise RuntimeError("SQLx ledger verification failed")
 
-    def rollout_primary(self, release, attempt, first):
+    def rollout_primary(self, release, attempt, first, migrate=True):
         self.task("stage", release, attempt)
-        self.migrate(release, attempt)
+        if migrate:
+            self.migrate(release, attempt)
         self.apply_component("frontend", release)
         self.apply_component("bot", release)
         if first:
@@ -485,7 +518,7 @@ class Staging(shadow.Shadow):
 
     def fallback(self):
         previous = read("legacy")
-        if (not previous or previous["migrations"] != ledger() or previous["unit"] != legacy_unit()
+        if (not previous or not reversible(ledger(), previous["migrations"]) or previous["unit"] != legacy_unit()
                 or previous["sha"] != (DEPLOY / "current.sha").read_text().strip()
                 or previous["nginx"] != hashlib.sha256(LEGACY.read_bytes()).hexdigest()):
             raise RuntimeError("legacy release, schema or vhost changed, keep staging locked")
@@ -616,8 +649,23 @@ def receipt(key):
     return item
 
 
-def render_record(release, configs, prior):
-    return dict(release=release, config=configs, previous=prior)
+def render_record(release, configs, prior, deployments):
+    return dict(release=release, config=configs, previous=prior, deployments=deployments)
+
+
+def live(item):
+    # Records made before deployments were saved have none.
+    return dict(item["release"], config=item["config"], deployments=item.get("deployments", {}))
+
+
+def restorable(item, current):
+    # Without saved deployments only the renderer that made the record can
+    # reproduce it.
+    if not item.get("deployments"):
+        manifest.validate(item["release"])
+    if not reversible(current, item["release"]["migrations"]):
+        raise RuntimeError("rollback crosses a migration not reviewed as additive, fix forward")
+    return item
 
 
 def operate(stack, action, release=None):
@@ -652,17 +700,15 @@ def operate(stack, action, release=None):
         item = receipt(key)
         if release and item["release"]["sha"] != release:
             raise RuntimeError("different release installed")
-        stack.verify_all(dict(item["release"], config=item["config"]))
+        stack.verify_all(live(item))
         return item
 
     if not first and not key:
         raise RuntimeError("initial handoff incomplete, use fallback")
     if action == "rollback":
         # Abandon a failed pending release by restoring the verified one.
-        target = receipt(key if pending and digest(pending) != key else receipt(key)["previous"])
-        release = manifest.validate(target["release"])
-        if release["migrations"] != ledger():
-            raise RuntimeError("rollback requires the identical ledger, fix forward")
+        target = restorable(receipt(key if pending and digest(pending) != key else receipt(key)["previous"]), ledger())
+        release = target["release"]
     elif pending and pending["release"] != release:
         # A new CI candidate may repair a deployment whose migration already
         # landed. Only accept the identical new ledger in that case.
@@ -686,11 +732,15 @@ def operate(stack, action, release=None):
         configs = stack.configs(split_settings(configuration()))
     if pending and action != "rollback" and pending["config"] != configs:
         raise RuntimeError("pending configuration changed")
-    item = render_record(release, configs, key)
+    deployments = target.get("deployments") if action == "rollback" else None
+    if not deployments:
+        rendered = dict(release, config=configs)
+        deployments = {name: stack.deployment(name, rendered) for name in APPS}
+    item = render_record(release, configs, key, deployments)
     if key and receipt(key)["release"] == release and receipt(key)["config"] == configs:
         item = receipt(key)
     preview.save(STATE / "pending", item)
-    stack.rollout_primary(dict(release, config=configs), secrets.token_hex(8), first)
+    stack.rollout_primary(live(item), secrets.token_hex(8), first, migrate=action != "rollback")
     promote(item)
     return item
 
@@ -725,9 +775,9 @@ def main():
         fcntl.flock(engine, fcntl.LOCK_EX)
         fcntl.flock(shared, fcntl.LOCK_EX)
         if action != "fallback":
-            if shutil.disk_usage(MEDIA).free < 10 * 1024**3:
+            if action != "rollback" and shutil.disk_usage(MEDIA).free < 10 * 1024**3:
                 raise RuntimeError("insufficient staging disk space")
-            stack.collector = shadow.collector_address()
+            stack.collector = collector(action)
         if action in ("fallback", "cutover") and preview.admission.ACTIVE.exists():
             raise RuntimeError("production depends on verified k3s staging")
         item = operate(stack, action, release)
