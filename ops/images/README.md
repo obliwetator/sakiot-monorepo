@@ -39,10 +39,10 @@ digests together, and refresh the Debian build package pins if superseded.
 
 ## Verification and recovery
 
-Use private packages under `ghcr.io/<owner>/<repository>`. Give this repository's
-Actions workflow package read and write access. It uses the built-in token.
-Check package visibility and access on first use, especially if packages already
-exist. See [GitHub's registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+The packages under `ghcr.io/<owner>/<repository>` are public, like the
+repository, so nothing secret may enter a build. Give this repository's Actions
+workflow package read and write access. It uses the built-in token. Check that
+access on first use, especially if packages already exist. See [GitHub's registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
 Build workers push unique per-run tags and return the digest directly from
 BuildKit. Uploads go through `push.sh`, which repeats one up to three times when
@@ -81,11 +81,11 @@ ops/tests/images_test.sh
 python3 -B ops/images/catalog.py plan ghcr.io/owner/repo | jq '.builds'
 ```
 
-On a clean Linux Docker host with Bash, Buildx, jq and curl, sign in to the
-private registry for reads. Set `catalog` to the full immutable reference from
-a successful workflow summary. These commands fetch it without running the
-catalog image, calculate the next build set and smoke-test the recorded images
-against disposable databases. The test needs no application environment files.
+On a clean Linux Docker host with Bash, Buildx, jq and curl, set `catalog` to
+the full immutable reference from a successful workflow summary. These commands
+fetch it without running the catalog image, calculate the next build set and
+smoke-test the recorded images against disposable databases. The test needs no
+application environment files.
 
 ```sh
 work=$(mktemp -d)

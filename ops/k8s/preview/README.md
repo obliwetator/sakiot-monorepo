@@ -45,9 +45,10 @@ with a zone DNS edit token. On first use it prompts for a GHCR username and a
 dedicated classic token with only `read:packages`. Grant that account read
 access to the three preview packages. Avoid using a general GitHub CLI token.
 The runner publishes `sakiot-preview-web`, `sakiot-preview-frontend` and
-`sakiot-preview-migrate` under the repository's GHCR path. Check package
-visibility and repository Actions access after first publication. Keep these
-packages private and separate from the staging and production candidates.
+`sakiot-preview-migrate` under the repository's GHCR path. Check repository
+Actions access after first publication. The packages are public, like the
+repository, so nothing secret may enter a build. Keep them separate from the
+staging and production candidates.
 
 ```sh
 # On the VPS, set PUBLIC_IPV4 and ACME_EMAIL to the DNS target and certificate contact.
@@ -174,5 +175,5 @@ published ports. It substitutes a local PostgreSQL gateway, temporary test
 certificate and the public candidate repository for the preview packages.
 It exercises two slots, interruption, rollback, removal, a constrained
 connection budget and a fresh node with empty storage. Live Cloudflare,
-ACME, private package access, GitHub dispatch and resource pressure during
+ACME, package access, GitHub dispatch and resource pressure during
 a real recording still require operator verification.
