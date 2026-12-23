@@ -33,10 +33,11 @@ available through the fallback window.
    fire when neither the systemd unit nor a pod is serving. Confirm that they
    and the restart, drain and out-of-memory alerts are healthy.
 4. Raise PostgreSQL to 150 connections (see [Database admission](#database-admission)).
-   This restarts PostgreSQL, so the command stops if a call is being recorded.
+   This restarts PostgreSQL, so the command stops with a division by zero
+   while a call is being recorded.
 
 ```sh
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d sakiot_rouvas -c "DO \$\$ BEGIN IF EXISTS (SELECT FROM recording_sessions WHERE state='active') THEN RAISE 'a call is live, try later'; END IF; END \$\$" -c "ALTER SYSTEM SET max_connections = 150" && sudo systemctl restart postgresql@19-main
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d sakiot_rouvas -c "SELECT 1/(count(*)=0)::int AS no_live_calls FROM recording_sessions WHERE ended_at IS NULL" -c "ALTER SYSTEM SET max_connections = 150" && sudo systemctl restart postgresql@19-main
 ```
 
 5. With the reviewed checkout, the operator runs
