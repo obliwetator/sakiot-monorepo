@@ -38,8 +38,7 @@ pub(super) async fn recover_interruption(
 ) -> DbResult<()> {
     // Choose the latest visit BEFORE checking the hash. Never reach back
     // past a newer session or an ordinary pending handoff. A new lease can
-    // arrive before the periodic stale-session sweep has run. Only include
-    // the same actor for a retry of a still-open restart fragment.
+    // arrive before the periodic stale-session sweep has run.
     let Some(row) = sqlx::query!(
         r#"SELECT rs.id, rs.state, rs.current_channel_id, af.id AS file_id, af.start_ts, af.end_ts,
                   af.channel_id, af.year, af.month, af.file_name,
@@ -56,10 +55,7 @@ pub(super) async fn recover_interruption(
               AND ((rs.state='finalized' AND rs.end_reason IN ('instance_stopped','owner_lost')
                     AND af.voice_session_hash IS NOT NULL)
                 OR (rs.state='active' AND af.recorder_id IS DISTINCT FROM $3
-                    AND (af.end_ts IS NULL OR af.reaped OR rs.owner_instance_id IS DISTINCT FROM $4))
-                OR (rs.state='active' AND af.end_ts IS NULL AND EXISTS (
-                    SELECT FROM recording_gaps g WHERE g.recording_session_id=rs.id
-                      AND g.reason='restart' AND g.ended_at=to_timestamp(af.start_ts::double precision / 1000))))
+                    AND (af.end_ts IS NULL OR af.reaped OR rs.owner_instance_id IS DISTINCT FROM $4)))
               AND (af.finalize_reason_id IS NULL OR af.finalize_reason_id IN (1,3))
             FOR UPDATE OF rs, af"#,
         guild_id,
@@ -73,12 +69,13 @@ pub(super) async fn recover_interruption(
         return Ok(());
     };
 
+    // The last writer may still be running, or crashed under two minutes ago:
+    // systemd restarts a bot at once under the same instance id. Its end cannot
+    // be measured yet, so record on in the open session without a gap. Never
+    // refuse: Discord announces a speaker once, and a writer that fails to open
+    // then loses them until they speak anew.
     if row.live {
-        return Err(DbError::UnexpectedRows {
-            operation: "recover interrupted recording with a live writer",
-            expected: 0,
-            actual: 1,
-        });
+        return Ok(());
     }
 
     let same_visit = owner.voice_session_hash.as_ref().is_some_and(|hash| {

@@ -118,10 +118,6 @@ async fn stale_writer_recovers_before_or_after_the_reaper(pool: PgPool) -> TestR
     let first = before(&pool, root.path(), 1).await?;
     let second = before(&pool, root.path(), 2).await?;
     let new = owner("after", Some(1));
-    assert!(matches!(
-        open(&pool, root.path(), 1, 2, END + 10, new).await,
-        Err(DbError::UnexpectedRows { .. })
-    ));
     sqlx::query("UPDATE bot_instances SET heartbeat_at=now()-interval '3 minutes' WHERE instance_id='before'")
         .execute(&pool).await?;
     let recovered = open(&pool, root.path(), 1, 2, END + 130_000, new).await?;
@@ -146,6 +142,50 @@ async fn stale_writer_recovers_before_or_after_the_reaper(pool: PgPool) -> TestR
     .fetch_all(&pool)
     .await?;
     assert_eq!(gaps, vec![END, END]);
+    Ok(())
+}
+
+/// systemd restarts a crashed bot within seconds, under the same instance id.
+/// Its dead recorder then looks live for two more minutes, which must not
+/// keep the new one from recording. Another instance that takes the guild over
+/// can find such a writer too.
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn a_crashed_service_records_again_at_once(pool: PgPool) -> TestResult {
+    let root = tempfile::tempdir()?;
+    insert_test_instance(&pool, "before").await?;
+    let session = before(&pool, root.path(), 1).await?;
+    // The startup cleanup leaves a session alone while its file looks live.
+    logical_recordings::recover_stale_sessions(&pool, END + 2_000, 120, Some("before")).await?;
+    let next = open(
+        &pool,
+        root.path(),
+        1,
+        2,
+        END + 3_000,
+        RecordingOwner {
+            recorder_id: "restarted",
+            ..owner("before", Some(1))
+        },
+    )
+    .await?;
+    assert_eq!(next.recording_session_id, session);
+    assert_eq!(next.segment_index, 1);
+    insert_test_instance(&pool, "after").await?;
+    let taken_over = open(
+        &pool,
+        root.path(),
+        1,
+        2,
+        END + 4_000,
+        owner("after", Some(1)),
+    )
+    .await?;
+    assert_eq!(taken_over.recording_session_id, session);
+    assert_eq!(taken_over.segment_index, 2);
+    let gaps: i64 = sqlx::query_scalar("SELECT count(*) FROM recording_gaps")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(gaps, 0);
     Ok(())
 }
 
@@ -243,10 +283,6 @@ async fn failed_retry_and_second_restart_keep_one_gap_per_outage(pool: PgPool) -
         .await?;
     let next = open(&pool, root.path(), 1, 2, END + 10_000, writer).await?;
     assert_eq!(next.recording_session_id, session);
-    assert!(matches!(
-        open(&pool, root.path(), 1, 2, END + 10_000, writer).await,
-        Err(DbError::UnexpectedRows { .. })
-    ));
     let mut bytes = Vec::new();
     OggOpusWriter::new(&mut bytes, 42, 0)?.write_silence(25)?;
     std::fs::write(format!("{}.ogg", next.path), bytes)?;

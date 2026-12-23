@@ -112,7 +112,9 @@ session, the same guild, participant, channel and voice connection, a readable
 local Ogg tail, and a positive gap of at most five minutes. The window allows
 for lease expiry and startup. A different connection or insufficient evidence
 keeps visits separate. Normal handoffs use their existing pending-session
-rules. Deleted sessions stay closed.
+rules. Deleted sessions stay closed. While the previous writer still looks
+live, which lasts two minutes after a crash, recording continues in the open
+session at once and without a measured gap.
 
 The last complete Ogg page supplies the end of the recovered audio even if
 the writer died mid-page. The new fragment starts at its own timestamp. One
