@@ -145,7 +145,8 @@ if __name__ == "__main__":
                                   capture_output=True, check=False).returncode == 0:
                     break
                 time.sleep(1)
-            with patch.object(preview.shutil, "disk_usage") as disk:
+            with (patch.object(preview.shutil, "disk_usage") as disk,
+                  patch.object(preview.admission, "ACTIVE", Path(work) / "active")):
                 disk.return_value.free = 20 * 1024**3
                 exercise(Path(work), current, updated)
         finally:
