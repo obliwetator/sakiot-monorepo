@@ -24,7 +24,8 @@ export function useSessionManifest(sessionId: string, skip = false) {
 	});
 	const state = query.data?.state;
 	useEffect(() => {
-		if (state === "finalized") setFinalizedSessionId(sessionId);
+		// A bot that restarts mid-call reopens the session, so poll again.
+		setFinalizedSessionId(state === "finalized" ? sessionId : null);
 	}, [state, sessionId]);
 
 	const [now, setNow] = useState(() => Date.now());

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { Page } from "@playwright/test";
+import type { Page, WebSocketRoute } from "@playwright/test";
 import { expectAccessibleMediaRoute } from "./axe";
 import {
 	expect,
@@ -481,6 +481,12 @@ async function mockAudioApi(page: Page, options: MockAudioOptions = {}) {
 		}
 		if (path === `/current/${GUILD_ID}/live-stems`) {
 			await fulfillJson([]);
+			return;
+		}
+		// Only asked for after a realtime change. Its absence takes the session
+		// out of the sidebar tree, which these tests do not look at.
+		if (path === `/current/${GUILD_ID}/sessions/${SESSION_ID}`) {
+			await fulfillJson(null);
 			return;
 		}
 		if (
@@ -1547,13 +1553,11 @@ test("a live channel mix source sits out until its playlist reaches the playhead
 	expect(firstPlayedFrom).toBeGreaterThanOrEqual(100);
 });
 
-test("a live session keeps loading new audio while realtime is connected", async ({
-	page,
-}) => {
-	// A growing recording changes only its heartbeat, which sends no realtime
-	// event, so the manifest poll must run even while the socket is live.
-	await mockAudioApi(page, { stillRecording: true });
-	let subscribed = false;
+/** Accepts the page's realtime socket, and hands it over once subscribed. */
+async function acceptRealtime(
+	page: Page,
+	onSubscribed: (ws: WebSocketRoute) => void,
+) {
 	await page.routeWebSocket(
 		`${API_ORIGIN}/api/realtime`.replace("http", "ws"),
 		(ws) => {
@@ -1580,27 +1584,75 @@ test("a live session keeps loading new audio while realtime is connected", async
 						guild_id: message.guild_id,
 					}),
 				);
-				subscribed = true;
+				onSubscribed(ws);
 			});
 		},
 	);
-	let manifestLoads = 0;
+}
+
+/** Counts how often the page has asked for the session's manifest. */
+function countManifestLoads(page: Page): () => number {
+	let loads = 0;
 	page.on("request", (request) => {
 		if (
 			new URL(request.url()).pathname ===
 			`${API_PREFIX}/audio/sessions/${SESSION_ID}/manifest`
 		)
-			manifestLoads += 1;
+			loads += 1;
 	});
+	return () => loads;
+}
+
+test("a live session keeps loading new audio while realtime is connected", async ({
+	page,
+}) => {
+	// A growing recording changes only its heartbeat, which sends no realtime
+	// event, so the manifest poll must run even while the socket is live.
+	await mockAudioApi(page, { stillRecording: true });
+	let subscribed = false;
+	await acceptRealtime(page, () => {
+		subscribed = true;
+	});
+	const manifestLoads = countManifestLoads(page);
 
 	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
 	await expect.poll(() => subscribed).toBe(true);
-	await expect.poll(() => manifestLoads).toBeGreaterThanOrEqual(1);
-	const before = manifestLoads;
+	await expect.poll(manifestLoads).toBeGreaterThanOrEqual(1);
+	const before = manifestLoads();
 	// The poll runs every 5 s.
-	await expect
-		.poll(() => manifestLoads, { timeout: 8_000 })
-		.toBeGreaterThan(before);
+	await expect.poll(manifestLoads, { timeout: 8_000 }).toBeGreaterThan(before);
+});
+
+test("a session that resumes after a bot restart loads new audio again", async ({
+	page,
+}) => {
+	const recording = { stillRecording: false };
+	await mockAudioApi(page, recording);
+	let socket: WebSocketRoute | undefined;
+	await acceptRealtime(page, (ws) => {
+		socket = ws;
+	});
+	const manifestLoads = countManifestLoads(page);
+
+	await page.goto(`/dashboard/${GUILD_ID}/audio/session/${SESSION_ID}`);
+	await expect.poll(() => socket !== undefined).toBe(true);
+	const remove = page.getByRole("button", { name: "Remove silence" });
+	await expect(remove).toBeEnabled();
+
+	// The restarted bot reopens the finished session.
+	recording.stillRecording = true;
+	socket?.send(
+		JSON.stringify({
+			type: "changed",
+			v: 1,
+			guild_id: GUILD_ID,
+			resource: "recordings",
+			ids: [SESSION_ID],
+		}),
+	);
+	await expect(remove).toBeDisabled();
+	const before = manifestLoads();
+	await expect.poll(manifestLoads, { timeout: 8_000 }).toBeGreaterThan(before);
 });
 
 test("the restart gap has a single seekable interval on the original session", async ({
