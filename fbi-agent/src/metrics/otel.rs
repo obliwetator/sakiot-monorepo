@@ -677,6 +677,21 @@ fn register_deployment_gauges(instruments: &Instruments) {
     }
 
     {
+        // The role label says active during warm-up too. This is the only
+        // signal that a running bot would pick up a new call.
+        let r = runtime.clone();
+        let release_id = release_id.to_string();
+        meter
+            .u64_observable_gauge("bot_instance_accepting_work")
+            .with_description("Bot admission state: 1 while the instance takes new calls")
+            .with_callback(move |observer| {
+                let labels = deployment_labels(&r, release_id.as_str());
+                observer.observe(u64::from(r.admits_work()), &labels);
+            })
+            .build();
+    }
+
+    {
         let r = runtime.clone();
         let release_id = release_id.to_string();
         meter
