@@ -425,7 +425,7 @@ def operate(stack, action, request):
     else:
         source, verified = staged()
         data = release.bind(request, verified)
-        values = settings(configuration())
+        values = st.load_settings(stack, lambda: settings(configuration()))
         if first:
             info = initial(stack, data)
             if action == "preflight":

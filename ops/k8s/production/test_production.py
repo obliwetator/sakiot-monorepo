@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -175,6 +176,19 @@ class Production(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 p.settings(bad)
 
+    def test_every_documented_setting_reaches_a_pod(self):
+        text = (p.HERE.parents[1] / "production.env.example").read_text()
+        lines = re.findall(r"^(# ?)?([A-Z][A-Z0-9_]*)=(.*)$", text, re.M)
+        origin = "https://" + p.HOST
+        env = {name: value for _, name, value in lines} | dict(
+            CORS_ALLOWED_ORIGIN=origin, DISCORD_REDIRECT_URI=origin + "/api/discord_login")
+        obj = stack()
+        pods = [obj.deployment(name, dict(candidate(), config=CONFIG)) for name in ("web", "bot")]
+        # A new name here is set in the example only. Add it to settings(), or to
+        # HOST_ONLY if no pod needs it. The API docs stay off in production.
+        self.assertEqual(st.undelivered(env, p.settings(env), pods), ["SAKIOT_API_DOCS"])
+        self.assertNotIn("SAKIOT_API_DOCS", {name for off, name, _ in lines if not off})
+
     def test_backup_must_succeed_before_reviewed_append(self):
         obj = stack()
         obj.task = Mock()
@@ -209,7 +223,7 @@ class Production(unittest.TestCase):
         stack_mock.rollout.side_effect = RuntimeError("interrupted")
         stage = st.manifest.select(catalog(), SHA, "123")
         with (patch.object(p, "staged", return_value=("b"*64, stage)), patch.object(st, "units", return_value=[]),
-              patch.object(p, "configuration"), patch.object(p, "settings"), patch.object(p, "capacity"),
+              patch.object(st, "load_settings"), patch.object(p, "capacity"),
               patch.object(p, "ledger", return_value=LEDGER)):
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
                 p.operate(stack_mock, "deploy", candidate())
@@ -315,8 +329,7 @@ class Production(unittest.TestCase):
         with (patch.object(p, "MARKER") as active, patch.object(p, "staged") as staged,
               patch.object(p, "legacy_info", return_value={"unit":"unit","sha":"d"*40}),
               patch.object(p, "quiet"), patch.object(p, "SITE") as site,
-              patch.object(st, "units", side_effect=[[p.WEB], ["unit"]]), patch.object(p, "settings"),
-              patch.object(p, "configuration"), patch.object(p, "read", return_value=None)):
+              patch.object(st, "units", side_effect=[[p.WEB], ["unit"]]), patch.object(st, "load_settings"), patch.object(p, "read", return_value=None)):
             active.exists.return_value = False
             staged.return_value = ("a"*64, st.manifest.select(catalog(), SHA, "123"))
             site.readlink.return_value = p.LEGACY
@@ -346,7 +359,7 @@ class Production(unittest.TestCase):
 
         obj.rollout.side_effect = rollout
         with (patch.object(p, "staged", return_value=("a"*64, stage)),
-              patch.object(p, "settings"), patch.object(p, "configuration"),
+              patch.object(st, "load_settings"),
               patch.object(p, "initial", return_value={"sha": SHA}),
               patch.object(p, "capacity"), patch.object(st, "seed_assets") as seed):
             self.assertEqual(p.operate(obj, "preflight", data)["sha"], SHA)

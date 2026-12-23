@@ -170,9 +170,19 @@ then rerun the failed job. Nothing was changed by the failed one.
 The helper copies settings from the env file into a Secret for each component.
 Each gets only what it needs, by name: `settings()` in
 [`production.py`](k8s/production/production.py) and `split_settings()` in
-[`staging.py`](k8s/staging/staging.py). A **new** setting therefore needs a
-line there and a helper refresh. Adding it to the env file alone does nothing,
-and no deploy warns about it.
+[`staging.py`](k8s/staging/staging.py). To add a setting:
+
+1. Add it to `ops/production.env.example` and `ops/staging.env.example`,
+   uncommented if it is required, and to those functions. CI fails if an example
+   has a setting that no pod gets and that isn't listed in `HOST_ONLY`.
+2. Set it in the env files on the VPS.
+3. Push, and refresh the helper.
+
+A deploy stops, before it replaces anything, if a required setting is unset or
+empty, and names it. It only warns, as an annotation on the Actions run, about a
+setting in the env file that no pod gets: a typo, a leftover, or one missing from
+the helper. A staging deploy also warns when `production.env` lacks something the
+next release requires. A rollback checks nothing, it brings its own settings.
 
 A **changed** value applies at the next deploy, which restarts only the
 components that use it. To apply one without a new commit, rerun the latest

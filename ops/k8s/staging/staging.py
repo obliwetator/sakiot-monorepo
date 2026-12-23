@@ -33,6 +33,19 @@ LABEL = "sakiot.io/primary-staging"
 APPS = ("frontend", "web", "bot")
 # Additive migrations reviewed against older releases, by version and SHA-384.
 EXPANSIONS = HERE.parent / "production/expansions.json"
+SETTINGS = Path("/etc/sakiot")
+# Settings no pod gets: the backup scripts read the first group, and the
+# systemd fallback's deploy engine the second.
+HOST_ONLY = frozenset("""
+    AGE_KEY_FILE AGE_RECIPIENT B2_BACKUP_REMOTE BACKUP_DATABASE_URL BACKUP_DIR HEALTHCHECK_URL
+    HOURLY_RETENTION_DAYS NIGHTLY_RETENTION_DAYS PREMIGRATE_RETENTION_DAYS RCLONE_CONFIG SAKIOT_SKIP_DB_BACKUP
+
+    SAKIOT_BOT_UNIT_PREFIX SAKIOT_CACHE_DIR SAKIOT_CARGO_TARGET_DIR SAKIOT_CURRENT_ROOT
+    SAKIOT_DEPLOY_STATE_DIR SAKIOT_FRONTEND_ROOT SAKIOT_KEEP_RELEASES SAKIOT_PRODUCTION_ENV_FILE
+    SAKIOT_PROMOTION_ROOT SAKIOT_RELEASE_ROOT SAKIOT_REPOSITORY_URL SAKIOT_ROLLBACK_FORCE_REBUILD
+    SAKIOT_SYSTEMCTL_USE_SUDO SAKIOT_TEST_DATABASE_URL SAKIOT_WEB_HEALTH_URL SAKIOT_WEB_REGISTRY_URL
+    SAKIOT_WEB_UNIT VITE_API_URL
+""".split())
 RUN = preview.run
 
 
@@ -123,6 +136,51 @@ def configuration():
                "-p", "EnvironmentFile=/var/lib/sakiot-staging-shadow/web-pool.env",
                "/usr/bin/env", "-0"], sensitive=True)
     return dict(item.split("=", 1) for item in raw.split("\0") if "=" in item)
+
+
+def assignments(path):
+    # Names only, never values. An empty setting counts as unset.
+    found = re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", path.read_text(), re.M)
+    return {name for name, value in found if value.strip().strip("'\"")}
+
+
+def missing_settings(environment):
+    # The uncommented lines of the example are required.
+    example = HERE.parents[1] / (environment + ".env.example")
+    return sorted(assignments(example) - assignments(SETTINGS / (environment + ".env")))
+
+
+def undelivered(names, values, deployments):
+    """Settings that reach no pod: neither copied into a Secret nor set in a template."""
+    fixed = {e["name"] for d in deployments for c in d["spec"]["template"]["spec"]["containers"]
+             for e in c.get("env", [])}
+    return sorted(set(names) - HOST_ONLY - fixed - set().union(*values.values()))
+
+
+def load_settings(stack, build):
+    """Read an environment's settings, and refuse or report the ones that would get lost."""
+    environment = stack.environment
+    missing = missing_settings(environment)
+    if missing:
+        raise RuntimeError(f"set {', '.join(missing)} in /etc/sakiot/{environment}.env, "
+                           f"ops/{environment}.env.example requires it")
+    values = build()
+    blank = dict(images=dict.fromkeys(manifest.COMPONENTS, ""), revisions=dict.fromkeys(manifest.COMPONENTS, ""),
+                 config=dict.fromkeys(manifest.COMPONENTS, ""))
+    lost = undelivered(assignments(SETTINGS / (environment + ".env")), values,
+                       [stack.deployment(name, blank) for name in ("web", "bot")])
+    if lost:
+        print(f"::warning::{environment}.env sets {', '.join(lost)}, which no pod gets. "
+              "Name it in the deploy helper, or remove it.", file=sys.stderr)
+    return values
+
+
+def warn_next_release():
+    # Staging shows on the push what would stop the next production release.
+    missing = missing_settings("production")
+    if missing:
+        print(f"::warning::production.env lacks {', '.join(missing)}. "
+              "Releasing this commit fails until it is set.", file=sys.stderr)
 
 
 def split_settings(env):
@@ -729,7 +787,8 @@ def operate(stack, action, release=None):
         for ref in configs.values():
             stack.kube("get", "secret", ref, "-o", "name")
     else:
-        configs = stack.configs(split_settings(configuration()))
+        configs = stack.configs(load_settings(stack, lambda: split_settings(configuration())))
+        warn_next_release()
     if pending and action != "rollback" and pending["config"] != configs:
         raise RuntimeError("pending configuration changed")
     deployments = target.get("deployments") if action == "rollback" else None

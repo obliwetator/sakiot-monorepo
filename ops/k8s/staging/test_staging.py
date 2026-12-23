@@ -1,7 +1,10 @@
 """Offline staging gates. No external commands, cluster or credentials."""
+import contextlib
 import copy
+import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -23,6 +26,16 @@ ENV = dict(DATABASE_URL="postgres://sakiot_staging:pass@localhost/sakiot_staging
            DISCORD_REDIRECT_URI="https://" + st.HOST + "/api/discord_login", SAKIOT_MEDIA_ARCHIVE_ENABLED="0",
            FBI_AGENT_REGISTRY_SECRET="registry", DISCORD_TOKEN="bot", APPLICATION_ID="123",
            BACKUP_DATABASE_URL="not-for-pods")
+
+
+def example(environment):
+    """Every setting of the real example, and the names of the required ones."""
+    text = (st.HERE.parents[1] / (environment + ".env.example")).read_text()
+    lines = re.findall(r"^(# ?)?([A-Z][A-Z0-9_]*)=(.*)$", text, re.M)
+    origin = "https://" + st.HOST
+    return {name: value for _, name, value in lines} | dict(
+        DB_MAX_CONNECTIONS="8", CORS_ALLOWED_ORIGIN=origin, DISCORD_REDIRECT_URI=origin + "/api/discord_login",
+    ), {name for off, name, _ in lines if not off}
 
 
 def stack():
@@ -76,6 +89,49 @@ class Contracts(unittest.TestCase):
             changed = obj.configs(st.split_settings(dict(ENV, JWT_ACCESS_SECRET="new")))
             self.assertEqual([k for k in cfg if cfg[k] != changed[k]], ["web"])
             self.assertTrue(all(c.kwargs["obj"]["immutable"] for c in obj.kube.call_args_list))
+
+    def test_every_documented_setting_reaches_a_pod(self):
+        env, required = example("staging")
+        self.assertTrue(required)
+        pods = [stack().deployment(name, dict(RELEASE, config=CONFIG)) for name in ("web", "bot")]
+        # A failure here means a new setting is named in the example only. Add
+        # it to split_settings(), or to HOST_ONLY if no pod needs it.
+        self.assertEqual(st.undelivered(env, st.split_settings(env), pods), [])
+
+    def test_unset_settings_stop_a_deploy_and_unused_ones_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(st, "SETTINGS", Path(tmp)):
+            env, required = example("staging")
+            path = Path(tmp) / "staging.env"
+
+            def write(**changes):
+                values = dict.fromkeys(required, "hidden-value") | changes
+                path.write_text("# comment\n" + "".join(f"{k}={v}\n" for k, v in values.items()))
+
+            def load():
+                build, err = Mock(return_value=st.split_settings(env)), io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    st.load_settings(stack(), build)
+                return build, err.getvalue()
+
+            for blank in ("", '""', "''"):
+                write(JWT_ACCESS_SECRET=blank)
+                with self.assertRaisesRegex(RuntimeError, "set JWT_ACCESS_SECRET in /etc/sakiot/staging.env"):
+                    load()
+            write()
+            build, message = load()
+            build.assert_called_once()
+            self.assertEqual(message, "")
+            write(SAKIOT_NEW_LIMIT="hidden-value")
+            _, message = load()
+            self.assertIn("::warning::staging.env sets SAKIOT_NEW_LIMIT, which no pod gets", message)
+            self.assertNotIn("hidden-value", message)
+
+            _, production = example("production")
+            (Path(tmp) / "production.env").write_text("".join(f"{k}=x\n" for k in production - {"DISCORD_TOKEN"}))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                st.warn_next_release()
+            self.assertIn("production.env lacks DISCORD_TOKEN.", err.getvalue())
 
     def test_no_restarts_on_metadata_changes(self):
         obj = stack()
@@ -166,7 +222,7 @@ class Contracts(unittest.TestCase):
     def test_failed_deploy_leaves_only_pending_and_rollback_restores_verified(self):
         with (tempfile.TemporaryDirectory() as tmp, patch.object(st, "STATE", Path(tmp)),
               patch.object(st, "MARKER", Path(tmp)/"active"), patch.object(st, "SITE", Path(tmp)/"site"),
-              patch.object(st, "admit"), patch.object(st, "configuration", return_value=ENV),
+              patch.object(st, "admit"), patch.object(st, "load_settings"), patch.object(st, "warn_next_release"),
               patch.object(st, "units", return_value=[]), patch.object(st, "ledger", return_value=LEDGER)):
             st.SITE.symlink_to(st.ROUTE)
             st.MARKER.touch()
