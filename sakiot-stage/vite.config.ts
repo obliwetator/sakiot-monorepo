@@ -41,7 +41,6 @@ function bundleVersionPlugin(): Plugin {
 				source: `${JSON.stringify(
 					{
 						version: bundleVersion,
-						releaseTag,
 						commitSha,
 						builtAt: bundleBuiltAt,
 					},
