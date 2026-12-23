@@ -141,6 +141,11 @@ class Production(st.Staging):
             if mount["name"] == "media":
                 mount["mountPath"] = str(MEDIA)
         c["resources"] = dict(requests=dict(cpu="500m", memory="512Mi"))
+        if name == "bot":
+            # Its score would let a leak take the rest of the host down first.
+            # The cap ends one in the bot's own container, which restarts and
+            # resumes its calls within seconds. It normally uses under 50 MB.
+            c["resources"]["limits"] = dict(memory="1Gi")
         env = dict(SAKIOT_DATA_DIR=str(MEDIA), OTEL_RESOURCE_ATTRIBUTES="deployment.environment=production")
         if name == "web":
             env.update(PORT="8900", DB_MAX_CONNECTIONS="20", SAKIOT_LOADTEST_ENABLED="false")

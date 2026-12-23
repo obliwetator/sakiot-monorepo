@@ -116,12 +116,15 @@ release still needs staging verified at the same commit.
   against staging. A moved tag, stale build or missing artifact stops promotion.
 - The bot and web use rolling updates with one surge and zero unavailable.
   Draining bots have a 24-hour grace period. Production service containers
-  request 500m CPU and 512 MiB each with no hard CPU or memory ceiling.
-  Watch host pressure. Frontend uses a retained bundle volume. Unchanged
-  component templates retain their own revisions and credentials.
+  request 500m CPU and 512 MiB each. Neither has a CPU limit, and web has no
+  memory limit. Watch host pressure. Frontend uses a retained bundle volume.
+  Unchanged component templates retain their own revisions and credentials.
 - The bot runs as `system-node-critical`. That gives it an out-of-memory
   score of -997, so the kernel kills it last, and the kubelet never evicts it.
   An ordinary pod with this request gets about 968 and dies among the first.
+  The bot's own memory is capped at 1 GiB, so a leak ends in its container
+  instead of killing everything else first. It normally uses under 50 MB, and
+  after such a kill it restarts and resumes its calls within seconds.
   Web keeps the ordinary class: it restarts without losing audio.
 - SQLx runs once for a strict ledger append after the encrypted pre-migration
   backup and offsite copy succeed. Review every pending version against

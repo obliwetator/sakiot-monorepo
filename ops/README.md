@@ -56,12 +56,14 @@ crashes comes back in the same pod and takes its call over within seconds.
 
 ### Production priority
 
-Nothing hard-limits production's share of the VPS, so run load tests and other
-heavy work (benchmarks, bulk fixture imports, manual builds) off-peak, when
-nobody is using the bot.
+Production's web server has no hard limit, so run load tests and other heavy
+work (benchmarks, bulk fixture imports, manual builds) off-peak, when nobody is
+using the bot.
 
 - **Memory.** The production bot is `system-node-critical`: its out-of-memory
   score is -997, so the kernel kills it last, and the kubelet never evicts it.
+  It may use at most 1 GiB itself (it normally uses under 50 MB), so a leak
+  restarts the bot, which resumes its calls, and spares the rest of the host.
   Production's web server is an ordinary pod and goes among the first. It
   restarts without losing audio.
 - **CPU.** Production's bot and web server each request half a core and have no

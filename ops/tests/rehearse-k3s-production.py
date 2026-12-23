@@ -78,8 +78,8 @@ def cluster():
         result = json.loads(kube("create", "--dry-run=server", "-o", "json", "-f", "-", data=json.dumps(pod)))
         c = result["spec"]["containers"][0]
         if c["name"] in ("bot", "web"):
-            assert not c["resources"].get("limits")
-    print("k3s accepted the overlay, policy, PVs, apps and Jobs without injecting bot/web limits")
+            assert c["resources"].get("limits") == (dict(memory="1Gi") if c["name"] == "bot" else None)
+    print("k3s accepted the overlay, policy, PVs, apps and Jobs, and limits only the bot's memory")
     memory_kill_order(obj, data, kube)
 
 

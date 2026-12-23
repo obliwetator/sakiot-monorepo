@@ -144,7 +144,7 @@ class Production(unittest.TestCase):
             self.assertFalse(pod["automountServiceAccountToken"])
             c = pod["containers"][0]
             if name != "frontend":
-                self.assertNotIn("limits", c["resources"])
+                self.assertEqual(c["resources"].get("limits"), dict(memory="1Gi") if name == "bot" else None)
                 self.assertEqual(c["workingDir"], str(p.MEDIA))
                 self.assertEqual(pod["securityContext"]["runAsUser"], 1200)
             if name == "web":
