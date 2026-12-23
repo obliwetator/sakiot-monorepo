@@ -25,6 +25,10 @@ exec 8</etc/sakiot/production-k3s.lock
 flock -x 8
 nginx -t
 pg() { runuser -u postgres -- psql -XqAt -d postgres -v ON_ERROR_STOP=1 -c "$1"; }
+if (( $(pg 'SHOW max_connections') < 150 )); then
+    echo "Raise PostgreSQL to 150 connections first, see README.md. Below that a draining bot blocks rollback." >&2
+    exit 1
+fi
 hba=$(pg 'SHOW hba_file')
 [[ $(head -n 1 "$hba") == 'include sakiot-k3s-previews.conf' ]]
 [[ $(sed -n '2p' "$hba") == 'host sakiot_staging sakiot_staging 10.42.0.0/16 scram-sha-256' ]]

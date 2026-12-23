@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "k8s/production"))
 from test_production import CONFIG, candidate, stack
 from production import admission, HERE
 
+PAUSE = "rancher/mirrored-pause:3.6"
 name = "production-trial-" + secrets.token_hex(6)
 db = name + "-pg"
 
@@ -79,6 +80,27 @@ def cluster():
         if c["name"] in ("bot", "web"):
             assert not c["resources"].get("limits")
     print("k3s accepted the overlay, policy, PVs, apps and Jobs without injecting bot/web limits")
+    memory_kill_order(obj, data, kube)
+
+
+def memory_kill_order(obj, data, kube):
+    # Run idle stand-ins with the real priority, QoS and security settings and
+    # read the score the kernel would use on a host that is out of memory.
+    scores = {}
+    for app in ("bot", "web"):
+        spec = obj.deployment(app, data)["spec"]["template"]["spec"]
+        c = spec["containers"][0]
+        spec.update(volumes=[], imagePullSecrets=[], restartPolicy="Never", containers=[dict(
+            name=app, image=PAUSE, resources=c["resources"], securityContext=c["securityContext"])])
+        kube("create", "-f", "-", data=json.dumps(dict(
+            apiVersion="v1", kind="Pod", metadata=dict(name=app), spec=spec)))
+        kube("wait", "pod/" + app, "--for=condition=Ready", "--timeout=180s")
+        container = docker("exec", name, "crictl", "ps", "-q", "--name", "^" + app + "$")
+        pid = json.loads(docker("exec", name, "crictl", "inspect", container))["info"]["pid"]
+        scores[app] = int(docker("exec", name, "cat", f"/proc/{pid}/oom_score_adj"))
+    assert scores["bot"] == -997, scores
+    assert scores["web"] > 0, scores
+    print("Kernel kill order: recorder last, web first", scores)
 
 
 if __name__ == "__main__":

@@ -29,10 +29,17 @@ available through the fallback window.
    capacity, free disk, backup timers, TLS renewal and log delivery.
    Keep the existing collector on its pinned address. In the separate
    monitoring stack prepare CRI collection for `sakiot-production` web, bot
-   and frontend. Transition systemd-only production availability alerts to
-   cluster-aware checks during the handoff. Preserve missing-series alerts
-   and verify the current pod identities. Restore unit alerts on fallback.
-4. With the reviewed checkout, the operator runs
+   and frontend. The production availability alerts cover both runtimes: they
+   fire when neither the systemd unit nor a pod is serving. Confirm that they
+   and the restart, drain and out-of-memory alerts are healthy.
+4. Raise PostgreSQL to 150 connections (see [Database admission](#database-admission)).
+   This restarts PostgreSQL, so the command stops if a call is being recorded.
+
+```sh
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d sakiot_rouvas -c "DO \$\$ BEGIN IF EXISTS (SELECT FROM recording_sessions WHERE state='active') THEN RAISE 'a call is live, try later'; END IF; END \$\$" -c "ALTER SYSTEM SET max_connections = 150" && sudo systemctl restart postgresql@19-main
+```
+
+5. With the reviewed checkout, the operator runs
    `sudo ops/k8s/production/install.sh`. It creates the private configuration
    key and bundle directory, installs a production PriorityClass and adds
    one SCRAM rule for the production role and database after the existing
@@ -52,14 +59,19 @@ live systemd services, preview reservations, actual clients and per-role and
 per-database limits. Production runs the web surge before a new bot rollout.
 A preview uses Recreate while production is on k3s.
 
-With 100 connections, three reserved, ten for operations and ten spare,
-77 application connections remain. Production web uses up to 24, staging
-web 16, each bot five and each preview web 12. A normal production web
-replacement needs 74 with no previews and 86 with one. Actual clients or
-additional draining bots can raise that requirement. Remove previews through
-Actions and let drains finish before a surge. Admission waits up to one
-minute for capacity on primary deployments. If refused, release the pressure
-and retry. Never interrupt a call to recover a pool slot.
+With 150 connections, three reserved, ten for operations and ten spare,
+127 application connections remain. Production web uses up to 24, staging
+web 16, each bot five and each preview web 12. A production web replacement
+needs 74, or 116 in the worst case of four bots in both environments and one
+preview. The installer refuses to prepare production below 150. At 100 only
+77 remain, and a web release or rollback needs 79 while any bot is draining.
+Admission still waits up to one minute for unexpected clients to leave. Never
+interrupt a call to recover a pool slot.
+
+Staging and preview changes wait while production is mid-rollout. Production
+never waits for them: a broken or unfinished staging deployment is charged
+for the pods it has or may still start, and does not block a rollback. A new
+release still needs staging verified at the same commit.
 
 ## Cutover
 
@@ -101,6 +113,10 @@ and retry. Never interrupt a call to recover a pool slot.
   request 500m CPU and 512 MiB each with no hard CPU or memory ceiling.
   Watch host pressure. Frontend uses a retained bundle volume. Unchanged
   component templates retain their own revisions and credentials.
+- The bot runs as `system-node-critical`. That gives it an out-of-memory
+  score of -997, so the kernel kills it last, and the kubelet never evicts it.
+  An ordinary pod with this request gets about 968 and dies among the first.
+  Web keeps the ordinary class: it restarts without losing audio.
 - SQLx runs once for a strict ledger append after the encrypted pre-migration
   backup and offsite copy succeed. Review every pending version against
   overlapping workers, drainers and the systemd fallback. Record only approved
@@ -137,6 +153,7 @@ On a trusted local Docker machine with cached PostgreSQL 19 Alpine and
 `rancher/k3s:v1.37.3-k3s1`, run
 `python3 -Bu ops/tests/rehearse-k3s-production.py`. It creates disposable
 containers including a privileged k3s node, tests the admission SQL, applies
-the base to that node and server-side dry-runs the production resources.
+the base to that node, server-side dry-runs the production resources and reads
+the kernel's out-of-memory score from pods with the bot's and web's settings.
 It has no production credentials or published ports. It does not exercise
 production traffic, real Discord ownership or a live systemd handoff.

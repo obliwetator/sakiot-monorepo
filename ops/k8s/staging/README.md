@@ -94,9 +94,10 @@ time out, check the installed `discord-voice` NetworkPolicy and compare
 the bot's outgoing TCP connection states during successful and failed joins.
 
 Keep one preview slot and the Phase 4 allowance of 62. With 100 connections,
-three reserved and 20 held back, 77 remain. Production reserves 29, one
-preview 12, staging web 16 and each staging bot five. Four staging bots
-reach 77. Wait for a drain before adding another. The standby web adds 12
+three reserved and 20 held back, 77 remain (127 once production preparation
+raises the limit to 150). Production reserves 29, one preview 12, staging web
+16 and each staging bot five. Four staging bots reach 77. Wait for a drain
+before adding another. The standby web adds 12
 only after the legacy bot exits, for 74 total. Avoid overlapping production
 builds and drains with this exercise. The staging bot requests 200m CPU
 and 256 MiB, with no CPU limit and a 768 MiB memory limit. The namespace

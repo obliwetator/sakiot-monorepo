@@ -126,7 +126,11 @@ class Production(st.Staging):
     def deployment(self, name, data):
         obj = super().deployment(name, data)
         spec = obj["spec"]["template"]["spec"]
-        spec["priorityClassName"] = "sakiot-production"
+        # Burstable pods are the first processes the kernel kills when the host
+        # runs out of memory. This class gives the recorder -997 instead, and
+        # exempts it from kubelet eviction. Web may die first, it restarts
+        # without losing audio.
+        spec["priorityClassName"] = "system-node-critical" if name == "bot" else "sakiot-production"
         if name == "frontend":
             return obj
         c = spec["containers"][0]

@@ -58,7 +58,18 @@ class Admission(unittest.TestCase):
             self.check("preview-one", bots=4, webs=2)
         with self.assertRaises(a.Busy):
             self.check(bots=5)
+        # A drain blocks a web surge at 100 connections. The 150 that the
+        # installer requires fits four bots per environment and a preview.
         self.counts[a.STAGE, "bot"] = 1
+        self.counts[a.PROD, "bot"] = 2
+        with self.assertRaisesRegex(a.Busy, "79"):
+            self.check(webs=2)
+        self.db["budget"] = 127
+        self.assertEqual(self.check(webs=2), 79)
+        self.counts[a.STAGE, "bot"] = 4
+        self.assertEqual(self.check("preview-one", bots=4, webs=2), 116)
+        self.db["budget"] = 77
+        self.counts[a.STAGE, "bot"] = self.counts[a.PROD, "bot"] = 1
         self.counts[a.PROD, "web"] = 2
         with self.assertRaises(a.Busy):
             a.check(self.db, self.counts, ["preview-one"], target="preview-one")
@@ -126,7 +137,8 @@ class Production(unittest.TestCase):
             dep = obj.deployment(name, data)
             self.assertEqual(dep, obj.deployment(name, dict(data, version="2.0.0", sha="c"*40)))
             pod = dep["spec"]["template"]["spec"]
-            self.assertEqual(pod["priorityClassName"], "sakiot-production")
+            self.assertEqual(pod["priorityClassName"],
+                             "system-node-critical" if name == "bot" else "sakiot-production")
             self.assertNotIn("staging", json.dumps(pod))
             self.assertFalse(pod["automountServiceAccountToken"])
             c = pod["containers"][0]
