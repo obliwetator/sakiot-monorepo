@@ -32,7 +32,7 @@ def address(name):
 
 def wait_ready(*args):
     for _ in range(80):
-        if subprocess.run(["docker", "exec", *args], capture_output=True).returncode == 0:
+        if subprocess.run(["docker", "exec", *args], capture_output=True, check=False).returncode == 0:
             return
         time.sleep(1)
     raise RuntimeError("readiness timeout: " + args[0])
@@ -211,7 +211,7 @@ def rollback_after_upgrade(stack, release, tmp):
         assert changed - env == {"NEW_SETTING"}
         docker("exec", "-i", DB, *PSQL, "-d", "sakiot_staging", data="""
             INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
-            VALUES (20991231000000, 'later', true, '\\xabababababababababababababababababababababababababababababababababababababababababababababababab', 1);
+            VALUES (20991231000000, 'later', true, decode(repeat('ab', 48), 'hex'), 1);
         """)
         policy = stack.kube("get", "networkpolicy", "collector", "-o", "jsonpath={.spec}")
         stack.collector = None
@@ -349,9 +349,10 @@ def exercise(tmp, release):
         st.operate(stack, "deploy", new)
         assert stack.current("web")["metadata"]["uid"] == web
         assert stack.current("frontend")["metadata"]["uid"] == frontend
-        print("Replacement admitted", i + 1, "drainers", st.query("SELECT count(*) FROM bot_instances WHERE state='draining'"))
+        print("Replacement admitted", i + 1, "drainers",
+              st.query("SELECT count(*) FROM bot_instances WHERE state='draining'"))
         assert len(stack.pods("bot")) == i + 2
-        st.wait_for(lambda: st.query("SELECT count(*) FROM bot_instances WHERE state='draining'") == str(i + 1),
+        st.wait_for(lambda i=i: st.query("SELECT count(*) FROM bot_instances WHERE state='draining'") == str(i + 1),
                     "missing draining heartbeat", 15)
         assert st.query("SELECT count(*) FROM live_voice_owners") == str(i + 1)
         assert st.query("SELECT count(*) FROM eligible_bot_instances") == "1"
@@ -360,7 +361,8 @@ def exercise(tmp, release):
     assert "cpu" not in stack.current("bot")["spec"]["containers"][0]["resources"]["limits"]
     for pod in reversed(held):
         (media / ("hold-" + pod)).unlink()
-        st.wait_for(lambda: all(p["metadata"]["name"] != pod for p in stack.pods("bot")), "drain stayed alive", 50)
+        st.wait_for(lambda pod=pod: all(p["metadata"]["name"] != pod for p in stack.pods("bot")),
+                    "drain stayed alive", 50)
     restored = st.operate(stack, "rollback")
     st.quiet()
     assert restored["release"]["sha"] == "2"*40
@@ -380,8 +382,8 @@ if __name__ == "__main__":
         try:
             exercise(Path(tmp), release)
         except Exception:
-            subprocess.run(["docker", "exec", NAME, "kubectl", "-n", st.NS, "get", "pods,jobs"])
+            subprocess.run(["docker", "exec", NAME, "kubectl", "-n", st.NS, "get", "pods,jobs"], check=False)
             raise
         finally:
-            subprocess.run(["docker", "rm", "-f", PROXY, NAME, DB], stdout=subprocess.DEVNULL)
+            subprocess.run(["docker", "rm", "-f", PROXY, NAME, DB], stdout=subprocess.DEVNULL, check=False)
             docker("network", "rm", NAME)

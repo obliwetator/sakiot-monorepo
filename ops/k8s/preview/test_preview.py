@@ -15,7 +15,7 @@ SHA = "a" * 40
 OWNER = "b" * 64
 LEDGER = {"00000000000000_baseline.sql": "f" * 96}
 HASHES = {k: str(i) * 64 for i, k in enumerate(plan.COMPONENTS)}
-RELEASE = dict(sha=SHA, images={k: "sha256:" + v for k, v in HASHES.items()},
+RELEASE: dict = dict(sha=SHA, images={k: "sha256:" + v for k, v in HASHES.items()},
                revisions={k: SHA for k in HASHES}, migrations={"00000000000000": "f" * 96})
 
 
@@ -117,8 +117,8 @@ class Lifecycle(unittest.TestCase):
         self.slot = preview.Slot("one", OWNER)
         self.slot.path = Path(tmp.name) / "state"
         self.enterContext(patch.object(preview.admission, "ACTIVE", Path(tmp.name) / "active"))
-        self.jobs = []
-        self.ns = []
+        self.jobs: list = []
+        self.ns: list = []
         out = patch("builtins.print")
         out.start()
         self.addCleanup(out.stop)

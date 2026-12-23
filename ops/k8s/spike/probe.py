@@ -119,5 +119,5 @@ CHECKS = [
 for name, check in CHECKS:
     try:
         print(f"ok   {name}: {check()}", flush=True)
-    except Exception as error:  # every failure is a result to report
+    except Exception as error:  # noqa: BLE001, every failure is a result to report
         print(f"FAIL {name}: {type(error).__name__}: {error}", flush=True)

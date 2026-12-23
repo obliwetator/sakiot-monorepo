@@ -70,13 +70,13 @@ def template(name, main, volumes, init=None, database=False):
     labels = {"app": name}
     if database:
         labels["sakiot.io/database"] = "yes"
-    spec = dict(serviceAccountName="runtime", automountServiceAccountToken=False,
-                enableServiceLinks=False, priorityClassName="sakiot-preview",
-                imagePullSecrets=[{"name": "ghcr"}],
-                securityContext=dict(runAsNonRoot=True, runAsUser=10001, runAsGroup=10001,
-                                     fsGroup=10001, seccompProfile={"type": "RuntimeDefault"}),
-                volumes=[dict(name="tmp", emptyDir={"sizeLimit": "128Mi"}), *volumes],
-                containers=[main])
+    spec: dict = dict(serviceAccountName="runtime", automountServiceAccountToken=False,
+                      enableServiceLinks=False, priorityClassName="sakiot-preview",
+                      imagePullSecrets=[{"name": "ghcr"}],
+                      securityContext=dict(runAsNonRoot=True, runAsUser=10001, runAsGroup=10001,
+                                           fsGroup=10001, seccompProfile={"type": "RuntimeDefault"}),
+                      volumes=[dict(name="tmp", emptyDir={"sizeLimit": "128Mi"}), *volumes],
+                      containers=[main])
     if init:
         spec["initContainers"] = [init]
         # No writable scratch space shared across a trust boundary.

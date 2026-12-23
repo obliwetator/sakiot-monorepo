@@ -333,6 +333,11 @@ class Staging(preview.WebStack):
     directory = HERE
     label = LABEL
     port = 8901
+    # Set by main() from the account that owns the media, and the collector.
+    uid: int
+    gid: int
+    collector: str | None
+    config_revision: str
 
     @property
     def state(self):
@@ -486,6 +491,8 @@ class Staging(preview.WebStack):
     def collector_policy(self):
         # Docker DNAT rewrites the private published address to the collector.
         # Allow exactly those two destinations regardless of policy hook order.
+        if not self.collector:
+            raise RuntimeError("unknown collector address")
         peers = [{"ipBlock": {"cidr": ip + "/32"}} for ip in (preview.GATEWAY, self.collector)]
         apps = dict(matchExpressions=[dict(key="app", operator="In", values=["web", "bot"])])
         return dict(apiVersion="networking.k8s.io/v1", kind="NetworkPolicy", metadata=dict(name="collector"),
@@ -587,7 +594,8 @@ class Staging(preview.WebStack):
         web = self.current("web")["metadata"]["name"]
         bot = self.current("bot")["metadata"]["uid"]
         for name, metric, label, prefix in (
-            ("web", 'web_server_build_info{exported_job="web_server",service_port="' + str(self.port) + '"', "service_instance_id", web + ":"),
+            ("web", 'web_server_build_info{exported_job="web_server",service_port="' + str(self.port) + '"',
+             "service_instance_id", web + ":"),
             ("bot", 'bot_up{exported_job="fbi-agent"', "instance_id", bot + "-"),
         ):
             selector = (metric + ',job="otel-collector",deployment_environment="' + self.environment + '",release_id="'
@@ -828,7 +836,8 @@ def operate(stack, action, release=None):
         info = initial_state(release)
         admit(2)
         if stack.owned() and (any(stack.pods(name) for name in ("bot", "web", "frontend"))
-                or any(not preview.job_result(job) for job in json.loads(stack.kube("get", "jobs", "-o", "json"))["items"])):
+                or any(not preview.job_result(job)
+                       for job in json.loads(stack.kube("get", "jobs", "-o", "json"))["items"])):
             raise RuntimeError("staging workloads already running")
         seed_assets()
         preview.save(STATE / "legacy", info)

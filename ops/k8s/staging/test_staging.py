@@ -14,7 +14,7 @@ from staging import manifest
 
 SHA = "a"*40
 LEDGER = {"00000000000000": "c"*96}
-RELEASE = dict(sha=SHA, build="123", templates=manifest.templates(), version="1.2.3", migrations=LEDGER,
+RELEASE: dict = dict(sha=SHA, build="123", templates=manifest.templates(), version="1.2.3", migrations=LEDGER,
                images={name: "sha256:" + str(i)*64 for i, name in enumerate(manifest.COMPONENTS)},
                revisions={name: "b"*40 for name in manifest.COMPONENTS})
 CONFIG = {key: key+"-1" for key in ("bot", "web", "migrate")}
@@ -46,9 +46,9 @@ def stack():
 
 class Contracts(unittest.TestCase):
     def test_verified_variants_only(self):
-        catalog = dict(format=1, environments={})
+        catalog: dict = dict(format=1, environments={})
         for env in ("staging", "production"):
-            stage = dict(revision=SHA, version="1.2.3", schema_head="00000000000000_base.sql",
+            stage: dict = dict(revision=SHA, version="1.2.3", schema_head="00000000000000_base.sql",
                          migrations={"00000000000000_base.sql": "c"*96}, components={})
             for name in manifest.COMPONENTS:
                 stage["components"][name] = dict(repository=manifest.REGISTRY+"/sakiot-"+name,

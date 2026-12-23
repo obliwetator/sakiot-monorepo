@@ -2,7 +2,7 @@
 
 from contextlib import chdir
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256, sha384
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -121,7 +121,8 @@ source = "registry+https://example.test"
         self.assertEqual(release["builds"], ["bot-production"])
         result = verified(release)["environments"]
         for key in ("frontend", "migrate"):
-            self.assertEqual(result["production"]["components"][key], staged["environments"]["staging"]["components"][key])
+            self.assertEqual(result["production"]["components"][key],
+                             staged["environments"]["staging"]["components"][key])
         self.assertEqual(result["staging"]["components"]["web"]["revision"], "a" * 40)
         self.assertEqual(result["production"]["components"]["bot"]["revision"], "c" * 40)
         self.assertEqual(result["production"]["schema_head"], "20261201000000_second.sql")
@@ -160,7 +161,7 @@ source = "registry+https://example.test"
 
     def test_retention_includes_old_unchanged_and_rollback_images(self):
         old = self.initial["environments"]["staging"]["components"]["web"]
-        old["planned_at"] = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
+        old["planned_at"] = (datetime.now(UTC) - timedelta(days=45)).isoformat()
         self.write("sakiot-stage/src/App.tsx", "new")
         current = verified(self.plan(self.initial))
         self.assertEqual(current["environments"]["staging"]["components"]["web"], old)

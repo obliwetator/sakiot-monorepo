@@ -1,0 +1,23 @@
+# Checks for the Python under ops/, some of which runs as root on the VPS. Not
+# a package: nothing is built or installed from here.
+
+[tool.ruff]
+# The VPS's Python. Newer syntax would pass every test elsewhere and fail there.
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "BLE", "PLE", "PLW", "S602", "S604", "S605"]
+# The scripts extend sys.path before they import each other.
+ignore = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["images/*.py", "k8s/*/*.py", "tests/*.py"]
+mypy_path = ["images", "k8s/preview", "k8s/staging", "k8s/production"]
+# Most functions carry no annotations; check their bodies all the same. That
+# covers names in paths no test or deploy has run, such as the fallbacks.
+check_untyped_defs = true
+warn_unreachable = true
+# Tests replace methods with stand-ins.
+disable_error_code = ["method-assign"]

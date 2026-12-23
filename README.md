@@ -87,7 +87,8 @@ The pre-commit hook formats staged Rust and frontend files (only the staged
 hunks) and checks `.sqlx` when migrations or SQLx queries change. The
 pre-push hook runs `cargo fmt --check`, workspace Clippy with warnings denied,
 Biome, the generated API types check, and the frontend tests. CI runs all of
-that plus the Rust and end-to-end tests, selecting suites by what changed.
+that plus the Rust and end-to-end tests, and Ruff and mypy on the Python in
+`ops/`, selecting suites by what changed.
 
 Every test must pass or fail the same way on every run, on any machine and
 under any load. A test that fails once and passes on retry is a failing test,
@@ -105,6 +106,7 @@ set -a; . ./.env; set +a
 DATABASE_URL="$SAKIOT_TEST_DATABASE_URL" cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 (cd sakiot-stage && bun run test && bun run build)
+(cd ops && ruff check . && mypy)  # versions pinned in ops/python-checks.txt
 ```
 
 Two generated files are committed and checked:

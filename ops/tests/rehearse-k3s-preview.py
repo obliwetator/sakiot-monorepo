@@ -63,7 +63,8 @@ def cluster(tmp, releases):
     assert preview.sql("SELECT count(*) FROM pg_hba_file_rules "
                        "WHERE file_name LIKE '%/sakiot-k3s-previews.conf'") == "2"
     for _ in range(60):
-        probe = subprocess.run(["docker", "exec", NAME, "kubectl", "get", "nodes"], capture_output=True)
+        probe = subprocess.run(["docker", "exec", NAME, "kubectl", "get", "nodes"],
+                               capture_output=True, check=False)
         if b" Ready " in probe.stdout:
             break
         time.sleep(2)
@@ -139,9 +140,9 @@ if __name__ == "__main__":
         try:
             docker("run", "-d", "--network", NAME, "--name", DB, "-e",
                    "POSTGRES_PASSWORD=local-only", preview.r.POSTGRES)
-            for i in range(60):
+            for _ in range(60):
                 if subprocess.run(["docker", "exec", DB, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                                  capture_output=True).returncode == 0:
+                                  capture_output=True, check=False).returncode == 0:
                     break
                 time.sleep(1)
             with patch.object(preview.shutil, "disk_usage") as disk:

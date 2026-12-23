@@ -25,7 +25,7 @@ PREFIX = "preview-"
 
 
 def run(args, data=None, sensitive=False):
-    result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=420)
+    result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=420, check=False)
     if result.returncode:
         if not sensitive:
             print(result.stderr[:1600], file=sys.stderr)
@@ -86,6 +86,14 @@ def preflight(count):
 
 class WebStack:
     """Common deployment and verification. Lifecycle and data stay environment-specific."""
+    ns: str
+    host: str
+    surge: bool
+    dev_status: tuple[str, ...] = ("403",)
+
+    def deployment(self, name, release):
+        raise NotImplementedError
+
     def image(self, release, name):
         return r.image(release, name)
 
@@ -174,8 +182,6 @@ class WebStack:
             self.verify(name, release)
         self.check_route(release)
         self.task("commit", release, attempt)
-
-    dev_status = ("403",)
 
     def check_route(self, release):
         # Require the correct virtual host, certificate and both upstreams.
@@ -279,7 +285,7 @@ class Slot(WebStack):
                 raise RuntimeError("rollback crosses schema changes, restore a disposable slot instead")
         r.validate(release)
         failed_attempt = False
-        if exists:
+        if state and exists:
             for job in json.loads(self.kube("get", "jobs", "-o", "json"))["items"]:
                 same_attempt = (state.get("pending") == release and
                                 job["metadata"]["name"].endswith("-" + state["attempt"]))

@@ -41,9 +41,9 @@ def stack():
 
 class Admission(unittest.TestCase):
     def setUp(self):
-        self.db = dict(roles={"sakiot": -1, "sakiot_staging": -1},
+        self.db: dict = dict(roles={"sakiot": -1, "sakiot_staging": -1},
                        databases={"sakiot_rouvas": -1, "sakiot_staging": -1}, clients=[], budget=77)
-        self.counts = Counter()
+        self.counts: Counter = Counter()
 
     def check(self, *slots, **kwargs):
         return a.check(self.db, self.counts, slots, target=a.PROD, **kwargs)
@@ -199,7 +199,8 @@ class Production(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unreviewed"):
                 obj.migrate(data, "test")
             run.assert_not_called()
-            with patch.object(Path, "read_text", return_value=json.dumps(added)), self.assertRaisesRegex(RuntimeError, "backup failed"):
+            with (patch.object(Path, "read_text", return_value=json.dumps(added)),
+                  self.assertRaisesRegex(RuntimeError, "backup failed")):
                 obj.migrate(data, "test")
             obj.task.assert_not_called()
             self.assertEqual(run.call_args.args[0][-1], "pre-migrate")
@@ -220,7 +221,7 @@ class Production(unittest.TestCase):
         stack_mock.configs.return_value = CONFIG
         stack_mock.changed.return_value = False
         stack_mock.deployment.side_effect = lambda name, rel: {"name": name, "sha": rel["sha"]}
-        stack_mock.rollout.side_effect = RuntimeError("interrupted")
+        stack_mock.rollout_primary.side_effect = RuntimeError("interrupted")
         stage = st.manifest.select(catalog(), SHA, "123")
         with (patch.object(p, "staged", return_value=("b"*64, stage)), patch.object(st, "units", return_value=[]),
               patch.object(st, "load_settings"), patch.object(p, "capacity"),
@@ -229,7 +230,7 @@ class Production(unittest.TestCase):
                 p.operate(stack_mock, "deploy", candidate())
             self.assertEqual(p.read("verified"), st.digest(first))
             self.assertEqual(p.read("pending")["release"], candidate())
-            stack_mock.rollout.side_effect = None
+            stack_mock.rollout_primary.side_effect = None
             current = p.operate(stack_mock, "deploy", candidate())
             self.assertEqual(current["previous"], st.digest(first))
             self.assertIsNone(p.read("pending"))
@@ -242,8 +243,8 @@ class Production(unittest.TestCase):
             restored = p.operate(stack_mock, "rollback", before["sha"])
             self.assertEqual(restored["release"], before)
             self.assertEqual(restored["deployments"], first["deployments"])
-            self.assertEqual(stack_mock.rollout.call_args.args[0]["deployments"], first["deployments"])
-            self.assertFalse(stack_mock.rollout.call_args.kwargs["migrate"])
+            self.assertEqual(stack_mock.rollout_primary.call_args.args[0]["deployments"], first["deployments"])
+            self.assertFalse(stack_mock.rollout_primary.call_args.kwargs["migrate"])
             self.assertEqual(restored["previous"], st.digest(current))
             self.assertEqual(p.record(p.read("verified")), restored)
 
@@ -299,7 +300,7 @@ class Production(unittest.TestCase):
         with (patch.object(p, "quiet", side_effect=[None, RuntimeError("new voice owner")]),
               patch.object(p, "capacity"), patch.object(p, "RUN") as run,
               patch.object(st, "switch_site") as switch, self.assertRaisesRegex(RuntimeError, "voice")):
-            obj.rollout(candidate(), "trial", True)
+            obj.rollout_primary(candidate(), "trial", True)
         switch.assert_not_called()
         run.assert_not_called()
 
@@ -329,7 +330,8 @@ class Production(unittest.TestCase):
         with (patch.object(p, "MARKER") as active, patch.object(p, "staged") as staged,
               patch.object(p, "legacy_info", return_value={"unit":"unit","sha":"d"*40}),
               patch.object(p, "quiet"), patch.object(p, "SITE") as site,
-              patch.object(st, "units", side_effect=[[p.WEB], ["unit"]]), patch.object(st, "load_settings"), patch.object(p, "read", return_value=None)):
+              patch.object(st, "units", side_effect=[[p.WEB], ["unit"]]), patch.object(st, "load_settings"),
+              patch.object(p, "read", return_value=None)):
             active.exists.return_value = False
             staged.return_value = ("a"*64, st.manifest.select(catalog(), SHA, "123"))
             site.readlink.return_value = p.LEGACY
@@ -357,7 +359,7 @@ class Production(unittest.TestCase):
             self.assertIsNone(p.read("verified"))
             self.assertEqual(p.read("pending")["release"], data)
 
-        obj.rollout.side_effect = rollout
+        obj.rollout_primary.side_effect = rollout
         with (patch.object(p, "staged", return_value=("a"*64, stage)),
               patch.object(st, "load_settings"),
               patch.object(p, "initial", return_value={"sha": SHA}),
@@ -367,7 +369,7 @@ class Production(unittest.TestCase):
             obj.bootstrap.assert_not_called()
             seed.assert_not_called()
             result = p.operate(obj, "cutover", data)
-            obj.rollout.assert_called_once()
+            obj.rollout_primary.assert_called_once()
             self.assertEqual(p.record(p.read("verified")), result)
             self.assertIsNone(p.read("pending"))
             with self.assertRaisesRegex(RuntimeError, "owner"):

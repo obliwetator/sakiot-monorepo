@@ -81,7 +81,7 @@ def snapshot(run, state, target):
     slots = {p.name for p in state.glob("preview-*") if p.suffix != ".tmp"}
     if target.startswith("preview-"):
         slots.add(target)
-    counts = Counter()
+    counts: Counter = Counter()
     for kind in ("pods", "deployments"):
         # The app label is on pod templates, not Deployment metadata.
         selector = ["-l", "app in (web,bot)"] if kind == "pods" else []

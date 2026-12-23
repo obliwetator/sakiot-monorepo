@@ -2,7 +2,7 @@
 """Plan builds from component inputs. Compose candidates only from immutable digests."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -106,7 +106,7 @@ def plan(previous, registry, revision, version, hashes, migrations, rebuild=Fals
         validate(previous, registry)
     builds = set()
     environments = {}
-    planned_at = datetime.now(timezone.utc).isoformat()
+    planned_at = datetime.now(UTC).isoformat()
     release = rebuild or old.get("production", {}).get("version") != version
     for env in ("staging", "production"):
         if env == "production" and not release:
@@ -183,7 +183,8 @@ def main():
     if args.op == "plan":
         previous = json.loads(args.previous.read_text()) if args.previous else {}
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        result = plan(previous, args.registry, sha, *inputs(), rebuild=args.rebuild)
+        version, hashes, migrations = inputs()
+        result = plan(previous, args.registry, sha, version, hashes, migrations, args.rebuild)
         if args.previous and args.previous.with_suffix(".ref").exists():
             result["previous"] = args.previous.with_suffix(".ref").read_text().strip()
     elif args.op == "pins":

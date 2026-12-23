@@ -112,4 +112,4 @@ if __name__ == "__main__":
         raise
     finally:
         for container in (db, name):
-            subprocess.run(["docker", "rm", "-fv", container], capture_output=True)
+            subprocess.run(["docker", "rm", "-fv", container], capture_output=True, check=False)

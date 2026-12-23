@@ -231,7 +231,7 @@ class Production(st.Staging):
         if ledger() != data["migrations"]:
             raise RuntimeError("production migration verification failed")
 
-    def rollout(self, data, attempt, first, migrate=True):
+    def rollout_primary(self, data, attempt, first, migrate=True):
         self.task("stage", data, attempt)
         if migrate:
             self.migrate(data, attempt)
@@ -469,7 +469,7 @@ def operate(stack, action, request):
         capacity(webs=stack.overlap("web", live))
         capacity(bots=stack.overlap("bot", live))
     preview.save(STATE / "pending", item)
-    stack.rollout(live, secrets.token_hex(8), first, migrate=action != "rollback")
+    stack.rollout_primary(live, secrets.token_hex(8), first, migrate=action != "rollback")
     promote(item)
     return item
 
