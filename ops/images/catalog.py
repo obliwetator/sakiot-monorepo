@@ -42,7 +42,7 @@ def affected(path):
         return RUST
     if path.endswith(".md") or path in {
         "ops/images/catalog.py", "ops/images/test_catalog.py", "ops/images/registry.sh",
-        "ops/images/smoke.sh", "scripts/check-upstream-pins.sh", "scripts/dev-seed.sql",
+        "ops/images/push.sh", "ops/images/smoke.sh", "scripts/check-upstream-pins.sh", "scripts/dev-seed.sql",
         "scripts/install-cargo-deny.sh", "scripts/sqlx-prepare.sh", "scripts/test-vendored-songbird.sh",
     } or path.startswith(("scripts/ci-", "scripts/nextest-", "scripts/cargo-deny-")):
         return set()

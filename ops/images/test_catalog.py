@@ -85,6 +85,7 @@ source = "registry+https://example.test"
             "scripts/sqlx-cli-version": ["migrate"],
             "ops/images/migrate.Dockerfile": ["migrate"],
             "docs/operations.md": [],
+            "ops/images/push.sh": [],
             "ops/images/build.sh": ["bot-staging", "frontend", "migrate", "web-staging"],
             "ops/images/new-tool.sh": ["bot-staging", "frontend", "migrate", "web-staging"],
             "scripts/new-input": ["bot-staging", "frontend", "migrate", "web-staging"],

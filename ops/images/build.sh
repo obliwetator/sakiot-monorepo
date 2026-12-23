@@ -22,7 +22,7 @@ revision=$(jq -er .revision <<<"$component")
 [[ "$revision" == "$(git rev-parse HEAD)" ]]
 if [[ "$key" == frontend ]]; then options+=(--build-arg "REVISION=$revision"); fi
 
-docker buildx build --platform linux/amd64 --push --provenance=false \
+ops/images/push.sh docker buildx build --platform linux/amd64 --push --provenance=false \
     -f "ops/images/$file.Dockerfile" "${options[@]}" \
     --label "org.opencontainers.image.revision=$revision" \
     --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \

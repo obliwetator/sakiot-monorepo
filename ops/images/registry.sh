@@ -25,14 +25,14 @@ case "${1:-}" in
         ;;
     publish)
         tag="${4:?expected unique run tag}"
-        docker buildx build --platform linux/amd64 --push --provenance=false \
+        # A file rather than stdin, so that a repeated upload can read it again.
+        printf 'FROM scratch\nCOPY catalog.json /catalog.json\n' >"$directory/catalog.Dockerfile"
+        ops/images/push.sh docker buildx build --platform linux/amd64 --push --provenance=false \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --tag "$repo:$tag" --tag "$repo:verified" \
-            --metadata-file "$directory/published.json" -f - "$directory" <<'DOCKERFILE'
-FROM scratch
-COPY catalog.json /catalog.json
-DOCKERFILE
+            --metadata-file "$directory/published.json" \
+            -f "$directory/catalog.Dockerfile" "$directory"
         digest=$(jq -er '."containerimage.digest"' "$directory/published.json")
         echo "Verified candidate catalog: $repo@$digest"
         ;;

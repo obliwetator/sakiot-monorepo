@@ -46,7 +46,8 @@ Check package visibility and access on first use, especially if packages already
 exist. See [GitHub's registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
 Build workers push unique per-run tags and return the digest directly from
-BuildKit. A fresh verification runner pulls **every referenced digest**,
+BuildKit. Uploads go through `push.sh`, which repeats one up to three times when
+GHCR loses a layer (`unknown blob`). A fresh verification runner pulls **every referenced digest**,
 including reused images. It checks labels, creates an isolated PostgreSQL
 instance, migrates a separate empty database per environment twice, and checks
 every SQLx SHA-384 checksum. It checks web liveness, database and worker health,
