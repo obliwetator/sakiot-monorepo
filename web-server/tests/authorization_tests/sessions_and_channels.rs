@@ -327,39 +327,6 @@ async fn the_session_timeline_shows_when_the_bot_was_deafened(
     Ok(())
 }
 
-/// Older bots recorded a leave each minute they were in no call at all. That
-/// is no change of the bot's connection, so the timeline does not show it.
-#[sqlx::test(migrations = "../sakiot-db/migrations")]
-async fn the_session_timeline_leaves_out_idle_teardowns(
-    pool: PgPool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let session_id = seed_timeline_session(&pool).await?;
-    sqlx::query(
-        "INSERT INTO voice_connection_events
-            (operation_id, guild_id, trigger, started_at, completed_at,
-             to_channel_id, outcome)
-         VALUES ('leave', $1, 'manual', to_timestamp(120), to_timestamp(120), NULL, 'disconnected'),
-                ('idle', $1, 'empty_debounce', to_timestamp(130), to_timestamp(130), NULL, 'not_connected'),
-                ('join', $1, 'manual', to_timestamp(140), to_timestamp(140), $2, 'joined')",
-    )
-    .bind(ALLOWED_GUILD_ID)
-    .bind(ALLOWED_CHANNEL_ID)
-    .execute(&pool)
-    .await?;
-
-    let events = session_events(&pool, session_id).await?;
-    let connection: Vec<_> = events
-        .iter()
-        .filter(|event| event["source"] == "voice_connection")
-        .map(|event| event["event_type"].as_str())
-        .collect();
-    assert_eq!(
-        connection,
-        [Some("manual:disconnected"), Some("manual:joined")]
-    );
-    Ok(())
-}
-
 /// A channel mix holds every track the viewer may hear and leaves out the
 /// rest, rather than refusing the whole mix: someone else's voice counts
 /// from the channel the track's audio came from, as a clip's does, and a

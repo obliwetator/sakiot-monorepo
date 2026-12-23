@@ -399,8 +399,6 @@ pub(super) async fn load_events(
         });
     }
 
-    // Bots up to 1.17 recorded `not_connected` each minute they were idle,
-    // which is no change of the bot's connection.
     let connection_rows = sqlx::query!(
         r#"SELECT outcome,
                 trigger,
@@ -419,7 +417,6 @@ pub(super) async fn load_events(
           WHERE guild_id = $1
             AND completed_at >= to_timestamp($2::double precision / 1000.0)
             AND started_at <= to_timestamp($3::double precision / 1000.0)
-            AND outcome <> 'not_connected'
           ORDER BY completed_at, id"#,
         access.guild_id,
         access.started_at_ms,
