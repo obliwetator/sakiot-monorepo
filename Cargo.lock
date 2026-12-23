@@ -1898,7 +1898,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fbi-agent"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "chrono",
  "dashmap 6.2.1",
@@ -4787,7 +4787,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sakiot-deploy"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "anyhow",
  "dotenvy",
@@ -4805,7 +4805,7 @@ dependencies = [
 
 [[package]]
 name = "sakiot-dev"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "sakiot-dsp"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "js-sys",
  "libm",
@@ -4835,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "sakiot-hls"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "ogg",
  "tempfile",
@@ -4844,11 +4844,11 @@ dependencies = [
 
 [[package]]
 name = "sakiot-paths"
-version = "2.0.1"
+version = "2.0.2"
 
 [[package]]
 name = "sakiot-peaks"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "ogg",
  "opus2",
@@ -4857,7 +4857,7 @@ dependencies = [
 
 [[package]]
 name = "sakiot-permissions"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "bitflags 2.13.2",
  "proptest",
@@ -4866,11 +4866,11 @@ dependencies = [
 
 [[package]]
 name = "sakiot-process"
-version = "2.0.1"
+version = "2.0.2"
 
 [[package]]
 name = "sakiot-proto"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "prost",
  "tonic",
@@ -4880,7 +4880,7 @@ dependencies = [
 
 [[package]]
 name = "sakiot-speakers"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4895,7 +4895,7 @@ dependencies = [
 
 [[package]]
 name = "sakiot-storage"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "aws-sdk-s3",
  "aws-smithy-http-client",
@@ -6870,7 +6870,7 @@ dependencies = [
 
 [[package]]
 name = "web-server"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "actix-codec",
  "actix-cors",
