@@ -358,7 +358,8 @@ jobs:
           python-version: "3.11"
 
       - name: Install the pinned Python checks
-        run: python3 -m pip install --require-hashes --only-binary :all: -r ops/python-checks.txt
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r ops/python-checks.txt
 
       - name: Lint and type-check the deploy helpers
         working-directory: ops
