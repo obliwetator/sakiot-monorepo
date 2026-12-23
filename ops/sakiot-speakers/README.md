@@ -18,8 +18,7 @@ receives what a Discord client would send.
    `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot&permissions=3146752`
 3. Put the tokens in a file outside the repository, one per line, mode 0600.
 4. The staging bot must be a `loadtest` build, the only kind that records bots.
-   The deploy engine builds staging that way once it has been refreshed with
-   `sudo ops/update-deploy-engine.sh`.
+   CI builds staging's bot image that way.
 
 The audio is `speech.ogg`, made by `generate-speech.sh`: voice-band noise
 encoded as a Discord client encodes speech (mono Opus Hybrid at full band,
@@ -59,8 +58,7 @@ profiler's own cost stays out of the first, and profile the staging bot on the
 VPS during it:
 
 ```sh
-unit="$(systemctl list-units --no-legend --plain 'sakiot-staging-fbi-agent@*' | awk '{print $1}' | head -n 1)"
-sudo perf record -F 999 -o /tmp/sakiot-perf.data -p "$(systemctl show -p MainPID --value "$unit")" -- sleep 30
+sudo perf record -F 999 -o /tmp/sakiot-perf.data -p "$(pgrep -n -u sakiot-staging -x fbi_agent)" -- sleep 30
 sudo perf report -i /tmp/sakiot-perf.data --stdio --no-children --sort dso,sym --percent-limit 0.2 | head -n 80
 ```
 

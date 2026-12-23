@@ -1,8 +1,9 @@
 # Branch previews on k3s
 
-[Deploy preview](../../../.github/workflows/deploy-preview.yml) keeps the systemd
-path until an operator selects k3s. Test one fresh hostname first. Staging
-and production continue to use their existing deploy keys and release paths.
+[Deploy preview](../../../.github/workflows/deploy-preview.yml) has deployed
+branches to k3s since 2026-12-16 (`PREVIEW_RUNTIME=k3s`). Only one slot runs at a
+time. The sections on preparing the host and switching are for setting this up
+again.
 
 ## What a slot gets
 
@@ -64,6 +65,11 @@ nginx config with a syntax check and reload. Existing exact vhosts take
 precedence. Verify certificate renewal using the installed Certbot timer.
 A failed installation can leave completed steps in place. Fix the reported
 step and rerun the installer.
+
+While production runs on k3s, the helper allows exactly one slot, checks the
+[shared connection budget](../production/README.md#database-admission) and
+replaces the preview's web server with a short outage. The rest of this section
+applies only while production is on systemd.
 
 The default in `/etc/sakiot/k3s-preview/slots` is 1. Raise it to 2 or 3 only
 after measuring memory, CPU, storage and database headroom. The default

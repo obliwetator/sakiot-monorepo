@@ -2,8 +2,9 @@
 
 The single owner of the PostgreSQL schema that `fbi-agent` and `web-server`
 share. Neither service runs migrations at startup: `cargo dev` applies them
-locally and the deploy engine applies them on each deploy (after an encrypted
-backup on production; see [backups](ops/backup/README.md)).
+locally, and a deploy applies them in a Job before it replaces any pod (after an
+encrypted backup on production; see [backups](ops/backup/README.md)). Production
+also needs each one approved ([migrations](../ops/README.md#migrations)).
 
 ```sh
 cd sakiot-db

@@ -22,7 +22,8 @@ is the map that sits above them.
 | `sakiot-storage` | Rust crate | Backblaze B2 archive configuration and S3 client. |
 | `sakiot-dsp` | Rust crate → native + WASM | Audio effects, compiled both into `web-server` and to WASM for the browser. |
 | `ops/sakiot-dev` | Rust CLI | Local development orchestration (`cargo dev`). |
-| `ops/sakiot-deploy` | Rust CLI | The deployment engine that runs on the VPS. |
+| `ops/k8s` | Python + manifests | The k3s deployment: a helper installed on the VPS that rolls out the images CI built. |
+| `ops/sakiot-deploy` | Rust CLI | The old deployment engine, kept for the systemd fallback. |
 | `ops/sakiot-speakers` | Rust CLI | Bot accounts that talk in a voice channel, to measure the real bot's recording cost. |
 | `vendor/songbird` | Patched crate | songbird 0.6.0 with a fix for a quick rejoin silencing a user, and a count of the encrypted packets it drops (see `vendor/README.md`). |
 
@@ -37,7 +38,6 @@ flowchart TB
         direction TB
         web[web-server<br/>HTTP API]
         agent[fbi-agent<br/>recorder]
-        deploy[sakiot-deploy<br/>deploy engine]
         db[(PostgreSQL)]
         disk[/Media on disk<br/>SAKIOT_DATA_DIR/]
     end
@@ -53,16 +53,14 @@ flowchart TB
     agent -- "per-user Ogg/Opus" --> disk
     agent -- "sessions, events, guild cache,<br/>heartbeats with gRPC address" --> db
     web -- "gRPC: Jammer" --> agent
-    deploy -. "gRPC: Admin (drain)" .-> agent
-    deploy -. "publishes active/draining<br/>gRPC endpoints" .-> web
 
     web --> db
     web <--> disk
     web <-- "archive + restore" --> b2
 ```
 
-Both services run on the same host and share one PostgreSQL database and one
-media directory. That shared state, not a message bus, is the primary
+Both services run as pods on the same host and share one PostgreSQL database and
+one media directory, both outside the cluster. That shared state, not a message bus, is the primary
 integration point — which is why `sakiot-paths` and `sakiot-db` exist as
 single owners of the layout and the schema.
 
@@ -193,16 +191,17 @@ the `wasm` feature, builds the WASM artifact, and verifies it against native.
   voice channel. The agent answers with an outcome (queued, not in voice, on
   cooldown, failed) that `web-server` maps onto the error contract below. The
   user's cooldown is spent only once the clip is ready to play.
-- **`Admin`**, called by the deploy engine — drain, cancel drain, status,
-  shutdown-when-empty, force shutdown. These support zero-downtime deploys: a
-  new agent starts, the old one drains until its voice connections are empty,
-  then exits ([`fbi-agent`](../fbi-agent/README.md#releases-and-draining)).
+- **`Admin`**, used only by the systemd fallback's deploy engine — drain, cancel
+  drain, status, shutdown-when-empty, force shutdown. In the cluster the same
+  zero-downtime handover needs no calls: a new agent starts and is admitted, the
+  old one gets SIGTERM and drains until its voice connections are empty, then
+  exits ([`fbi-agent`](../fbi-agent/README.md#releases-and-draining)).
 
 Every call presents the environment's `FBI_AGENT_REGISTRY_SECRET` in the
 `x-fbi-agent-registry-secret` metadata (`sakiot_proto::INTERNAL_SECRET_HEADER`),
 which the agent checks in constant time before either service runs
-(`fbi-agent/src/grpc/auth.rs`). All environments bind their agents to the same
-host's loopback, so reaching the port proves nothing. The agent refuses to
+(`fbi-agent/src/grpc/auth.rs`). A network policy also lets only the
+environment's own web server reach the port. The agent refuses to
 start without the secret, in every build; `cargo dev` generates one for local
 development.
 
@@ -211,11 +210,10 @@ development.
 agent heartbeats its gRPC address into `bot_instances`, and
 `voice_session_leases` records which instance holds each guild's voice
 connection, so during a handover a clip still goes to the draining instance
-that is in the channel. The deploy engine also publishes the active and
-draining endpoints to an in-memory registry on `web-server`
-(`/internal/fbi-agent/grpc-endpoints`, outside `/api`). That registry is only
-the fallback when no live heartbeat resolves, and until the first publish it
-holds the configured `GRPC_ADDRESS`. When `FBI_AGENT_REGISTRY_SECRET` is set,
+that is in the channel. When no live heartbeat resolves, `web-server` falls back
+to an in-memory registry (`/internal/fbi-agent/grpc-endpoints`, outside `/api`),
+which only the systemd deploy engine publishes to and which otherwise holds the
+configured `GRPC_ADDRESS`. When `FBI_AGENT_REGISTRY_SECRET` is set,
 the endpoint requires it in the same header, compared in constant time, even
 from loopback. Without it, which only local development does, it accepts
 loopback callers.
@@ -712,5 +710,6 @@ rollout. That is the main reason this is a monorepo.
 
 Pushes to `main` deploy to staging; a version bump promotes to production after
 staging verifies; branch pushes can get a preview slot. Rollback is a workflow.
-The deploy engine is `ops/sakiot-deploy`, a typed Rust CLI rather than a shell
-script. Details in [operations](../ops/README.md).
+All of them run on a single-node k3s cluster on one VPS, from images CI builds
+and pins by digest. PostgreSQL, nginx, backups and media stay on the host.
+Details in [operations](../ops/README.md).

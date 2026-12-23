@@ -1,9 +1,10 @@
 # fbi-agent agent rules
 
-Never deploy, restart, stop, enable, disable or kill an `fbi-agent` systemd
-service, and never run `../ops/deploy`, `../ops/release`, `systemctl`,
-`grpcurl` or other service-management commands, unless the user explicitly
-asks for deployment or service control. A running agent is recording people.
+Never deploy, restart, stop, delete or kill an `fbi-agent` pod, process or
+systemd unit, and never run `kubectl` changes, `../ops/deploy`,
+`../ops/release`, `systemctl`, `grpcurl` or other service-management commands,
+unless the user explicitly asks for deployment or service control. A running
+agent is recording people.
 
 For verification, use Cargo only (`cargo check`, `cargo build`,
 `cargo build --release`, `cargo test`). Database tests use `#[sqlx::test]` and

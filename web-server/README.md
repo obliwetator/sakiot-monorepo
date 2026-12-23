@@ -20,10 +20,11 @@ tests against them only off-peak, when nobody is using the bot (see
 A simulated call (`POST /api/loadtest/live`) can start as if it began
 `elapsed_seconds` ago: its participants' files get everything recorded since
 then straight away, and grow in real time after. On the VPS, against staging's
-own port:
+Service in the cluster:
 
 ```sh
-curl -X POST http://127.0.0.1:8901/api/loadtest/live \
+staging="$(dig +short @10.43.0.10 web.sakiot-staging.svc.cluster.local)"
+curl -X POST "http://$staging:8900/api/loadtest/live" \
   -H "X-Dev-Login-Secret: $(sudo sed -n 's/^DEV_LOGIN_SECRET=//p' /etc/sakiot/staging.env)" \
   -H 'Content-Type: application/json' \
   -d '{"fixture": 1, "participants": 1, "join_spread_seconds": 0,

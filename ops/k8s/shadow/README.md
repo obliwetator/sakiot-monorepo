@@ -1,5 +1,8 @@
 # Parallel staging web rehearsal
 
+This rehearsal finished on 2026-12-17 and the shadow stays parked. Its commands
+are refused while staging runs on k3s. The text below describes it as it was.
+
 [Staging web rehearsal](../../../.github/workflows/staging-shadow.yml) is a
 manual workflow on `main`. It operates only the `staging-shadow` namespace at
 `https://staging-k3s.patrykstyla.com`. Primary staging, Discord, migrations,

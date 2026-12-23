@@ -18,7 +18,8 @@ web application lets members browse, play, clip and edit the recordings.
 | `sakiot-proto` | Shared gRPC contract |
 | `sakiot-storage` | Shared Backblaze B2 client |
 | `ops/sakiot-dev` | `cargo dev`, the local environment |
-| `ops/sakiot-deploy` | The deploy engine ([operations](ops/README.md)) |
+| `ops/k8s` | The k3s deployment ([operations](ops/README.md)) |
+| `ops/sakiot-deploy` | The old systemd deploy engine, kept as the [fallback](ops/SYSTEMD_FALLBACK.md) |
 | `ops/sakiot-speakers` | Bots that talk in a voice channel, to measure what recording costs ([README](ops/sakiot-speakers/README.md)) |
 
 Start with [architecture](docs/architecture.md): how the pieces fit, the

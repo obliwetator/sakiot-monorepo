@@ -1,11 +1,16 @@
-# Phase 6 · production on k3s
+# Production on k3s
 
-This switch is opt-in. An unset repository variable `PRODUCTION_RUNTIME` means
-`systemd`. The other values are `paused` for a handoff and `k3s` for normal
-cluster releases. Changing the variable alone never changes traffic. Keep
-`STAGING_RUNTIME=k3s` and one preview slot. Keep the old deployment engine,
-host build cache, units, release directories, settings, TLS files and routing
-available through the fallback window.
+Production has run on k3s since 2026-12-23 (v2.0.1). Day to day, only
+[normal releases and recovery](#normal-releases-and-recovery) matters. The two
+sections on preparing and cutting over are for repeating the switch after a
+fallback.
+
+The repository variable `PRODUCTION_RUNTIME` is `k3s` for normal releases,
+`paused` for a handoff and `systemd`, or unset, after a fallback. Changing it
+alone never changes traffic. Keep `STAGING_RUNTIME=k3s` and one preview slot.
+Keep the old deployment engine, host build cache, units, release directories,
+settings, TLS files and routing until the [fallback](../../SYSTEMD_FALLBACK.md)
+is retired.
 
 ## Prepare the transition
 

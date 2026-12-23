@@ -99,14 +99,16 @@ reports AES-256, Object Lock is off, and lifecycle keeps every version.
 `SAKIOT_MEDIA_ARCHIVE_ENABLED=1` requires every `SAKIOT_MEDIA_S3_*` value, and
 startup fails on a partial configuration. Local copies are pruned only with
 `SAKIOT_MEDIA_LOCAL_PRUNE_ENABLED=1`, so enable that last. Run the `media`
-commands with the instance's environment loaded, for example on staging:
+commands inside the environment's web pod, for example on staging:
 
 ```sh
 media() {
-  sudo -u sakiot /bin/bash -lc "set -a; . /etc/sakiot/staging.env; set +a; \
-    /srv/sakiot-staging/current/web/web_server media $*"
+  sudo kubectl -n sakiot-staging exec deploy/web -c web -- \
+    /usr/local/bin/web_server media "$@"
 }
 ```
+
+A deploy that replaces the web pod ends a command running in it.
 
 1. Deploy with pruning disabled. On production, capture a count-and-byte
    snapshot of the database rows and files.

@@ -1,11 +1,10 @@
 # CI image candidates
 
 [Build image candidates](../../.github/workflows/images.yml) runs independently on
-`main`. It publishes a pair of **tested image sets** to GHCR. The existing
-staging, preview, release, rollback and tagging workflows keep control of every
-live deployment. The [Phase 5 staging path](../k8s/staging/README.md) requires
-this workflow to succeed on the exact push to main. The build has no VPS
-credentials or Kubernetes access.
+`main`. It publishes a pair of **tested image sets** to GHCR, one for staging and
+one for production. A staging deploy requires this workflow to succeed on the
+exact push to main, and a release promotes the production set built with it. The
+build has no VPS credentials or Kubernetes access.
 
 ## What gets built
 

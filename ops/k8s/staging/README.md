@@ -1,8 +1,9 @@
-# Phase 5 · primary staging on k3s
+# Staging on k3s
 
-This is an opt-in change to the primary staging hostname, database, Discord
-application and media directory. The production runtime stays on systemd.
-Use [Staging k3s operations](../../../.github/workflows/staging-k3s.yml)
+Staging has run on k3s since 2026-12-18. Every push to `main` deploys to it. The
+sections [before switching](#before-switching) and
+[switch and check](#switch-and-check) are for repeating the move after a
+fallback. Use [Staging k3s operations](../../../.github/workflows/staging-k3s.yml)
 on `main` for all manual changes. It shares the automatic deployment queue.
 Never start a second deployment manually on the host.
 
@@ -95,30 +96,17 @@ egress policy. No incoming TCP port needs opening. If joins intermittently
 time out, check the installed `discord-voice` NetworkPolicy and compare
 the bot's outgoing TCP connection states during successful and failed joins.
 
-Keep one preview slot and the Phase 4 allowance of 62. With 100 connections,
-three reserved and 20 held back, 77 remain (127 once production preparation
-raises the limit to 150). Production reserves 29, one preview 12, staging web
-16 and each staging bot five. Four staging bots reach 77. Wait for a drain
-before adding another. The standby web adds 12
-only after the legacy bot exits, for 74 total. Avoid overlapping production
-builds and drains with this exercise. The staging bot requests 200m CPU
-and 256 MiB, with no CPU limit and a 768 MiB memory limit. The namespace
-allows 12 pods, two requested cores and 6 GiB of memory limits.
+Staging web uses up to 16 database connections and each staging bot five. The
+helper checks that they fit before each deploy, together with production and the
+preview slot ([admission](../production/README.md#database-admission)), and
+refuses a fifth staging bot until an old one has finished its calls. The staging
+bot requests 200m CPU and 256 MiB, with no CPU limit and a 768 MiB memory limit.
+The namespace allows 12 pods, two requested cores and 6 GiB of memory limits.
 
-**Temporary production path.** A version bump still requires full CI,
-the advisory gate, the exact verified staging SHA and the main tip. Under
-k3s, auto-tag dispatches [Deploy release](../../../.github/workflows/deploy-release.yml)
-with `promoted=false`. This repeats full CI and runs `release-ci`. The host
-can reuse an exact bundle or build the validated tag. Retain the production
-release manifest and the staging image record separately. They share a
-source revision and can have different binaries. Check headroom before a
-bump and defer heavy builds while recording. Systemd staging continues to
-prepare and require a bundle with `promoted=true`. A failed promotion never
-selects the other path automatically. The [Phase 6 switch](../production/README.md) retires this temporary path
-when production moves to k3s. For a release build, staging records a digest
-of the paired production candidate. Once production owns the cluster path,
-staging and previews count live services under the same PostgreSQL admission
-lock. Restore production ownership to systemd before a staging engine fallback.
+A version bump makes staging record a digest of the production images built with
+it. The [production release](../production/README.md#normal-releases-and-recovery)
+accepts only the images staging has recorded. Staging can fall back to systemd
+only after production has.
 
 ## Recovery
 

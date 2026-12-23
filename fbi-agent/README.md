@@ -29,7 +29,15 @@ generates one for local development.
 
 ## Releases and draining
 
-Each release runs as its own unit, `sakiot-fbi-agent@<release_id>.service`
+Deployed bots run as pods. Kubernetes starts the new one, which takes no work
+until it is [admitted](#bot-admission), and then sends the old one SIGTERM. The
+old one takes no new calls and exits when its last call ends, after 23 h 30 min
+at most. A pod that crashes restarts in place and takes its own call over.
+
+### Under systemd
+
+Only the [fallback](../ops/SYSTEMD_FALLBACK.md) still runs this way. Each release
+runs as its own unit, `sakiot-fbi-agent@<release_id>.service`
 (`sakiot-staging-fbi-agent@...` on staging), from its own directory:
 
 ```text
@@ -52,7 +60,8 @@ release is enabled on boot.
 
 ## Bot admission
 
-`BOT_RUNTIME` defaults to `systemd`. The Kubernetes handover is opt-in.
+The pods set `BOT_RUNTIME=k3s`. It defaults to `systemd`, which local
+development and the fallback use.
 
 - In `k3s` mode supply the downward API values `POD_UID`, `POD_NAME` and
   `POD_IP`, the release identifier `RELEASE_ID`, the bot image source revision

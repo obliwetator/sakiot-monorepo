@@ -105,8 +105,8 @@ database. **An untested backup is not a backup.**
 ### `pre-migrate-backup.sh`
 
 Takes a `pre-migrate` dump, then runs `sqlx migrate run`, so every schema
-change has a rollback point. The deploy engine takes this backup before
-production migrations.
+change has a rollback point. A production deploy runs `backup.sh pre-migrate`
+itself before its migration Job.
 
 ## Security
 
