@@ -14,43 +14,66 @@ applies while k3s owns an environment: the forced command refuses the old verbs.
   `/etc/systemd/system`, the original nginx sites in `sites-available`, the
   docroots under `/var/www`, `/var/lib/sakiot/deploy`,
   `/var/lib/sakiot-staging/deploy` and the build cache.
-- **Retiring it.** After two successful releases on k3s, a rollback drill and 30
-  days without the fallback, remove this file with everything it describes. Two
-  things outside it still use the old layout: `cargo dev fixtures` runs
-  `/srv/sakiot*/current/web/web_server`
-  ([config.rs](sakiot-dev/src/config.rs)), and bot images up to 1.17 read the
-  `*_RELEASE` Discord settings.
+- **Previews don't go back.** They run on k3s only, and keep doing so while
+  production is on systemd.
+
+## Retiring it
+
+After two successful releases on k3s, a rollback drill and 30 days without the
+fallback (22 January 2027 at the earliest), remove:
+
+- in the repository: `ops/sakiot-deploy`, the scripts only it uses
+  (`ops/deploy`, `ops/git-askpass.sh`, `ops/frontend-publish.sh`,
+  `ops/systemctl-wrapper`), the web and bot units and the slice in
+  `ops/systemd`, the systemd jobs in the staging, release and rollback
+  workflows, the systemd verbs in `ops/ssh/forced-command`, the **cutover** and
+  **fallback** actions of both deploy helpers, and this file;
+- on the server: `/srv/sakiot`, `/srv/sakiot-staging`, `/var/cache/sakiot`,
+  `/var/cache/sakiot-staging`, the web and bot units, the original nginx sites
+  and the two docroots.
+
+**k3s keeps using some of what this file describes. Never remove:**
+
+- `/etc/sakiot`, and `data` and `backups` in `/var/lib/sakiot` and
+  `/var/lib/sakiot-staging`: the settings, keys, recordings and dumps;
+- `deploy/deploy.lock` in those two directories, `/etc/sakiot/staging-shadow.lock`
+  and `/var/lib/sakiot-staging-shadow/web-pool.env`, which the deploy helpers
+  and the SSH entry point open, until they are changed not to;
+- the backup and restore-test units and timers.
+
+Two things outside this file still use the old layout: `cargo dev fixtures`
+runs `/srv/sakiot*/current/web/web_server`
+([config.rs](sakiot-dev/src/config.rs)), and bot images up to 1.17 read the
+`*_RELEASE` Discord settings.
 
 ## Environments
 
-| | production | staging | preview slot |
-|---|---|---|---|
-| deploys on | strict `vX.Y.Z` tag | push to `main` | push to any other branch |
-| host | `patrykstyla.com` | `staging.patrykstyla.com` | `<slot>.preview.patrykstyla.com` |
-| web port | 8900 | 8901 | `8903 + hash(slot)` |
-| Discord bot | RELEASE bot | DEBUG bot | none |
-| login | Discord OAuth | Discord OAuth or dev login | dev login only |
-| runtime user | `sakiot` | `sakiot-staging` | `sakiot-preview` (shared) |
-| database / role | `sakiot_rouvas` / `sakiot` | `sakiot_staging` / `sakiot_staging` | `sakiot_preview_<slot>` / `sakiot_slot` (shared) |
-| env file | `/etc/sakiot/production.env` | `/etc/sakiot/staging.env` | `/etc/sakiot/preview.env` (shared) |
-| web unit | `sakiot-web.service` | `sakiot-staging-web.service` | `sakiot-preview-<slot>-web.service` |
-| bot unit | `sakiot-fbi-agent@<release>` | `sakiot-staging-fbi-agent@<release>` | none |
-| data | `/var/lib/sakiot/data` | `/var/lib/sakiot-staging/data` | `/var/lib/sakiot-preview-<slot>/data` |
-| releases | `/srv/sakiot` | `/srv/sakiot-staging` | `/srv/sakiot-preview-<slot>` |
-| cache | `/var/cache/sakiot` | `/var/cache/sakiot-staging` | `/var/cache/sakiot-preview-<slot>` |
-| frontend docroot | `/var/www/patrykstyla.com` | `/var/www/staging.patrykstyla.com` | `/var/www/<slot>.preview.patrykstyla.com` |
+| | production | staging |
+|---|---|---|
+| deploys on | strict `vX.Y.Z` tag | push to `main` |
+| host | `patrykstyla.com` | `staging.patrykstyla.com` |
+| web port | 8900 | 8901 |
+| Discord bot | RELEASE bot | DEBUG bot |
+| login | Discord OAuth | Discord OAuth or dev login |
+| runtime user | `sakiot` | `sakiot-staging` |
+| database / role | `sakiot_rouvas` / `sakiot` | `sakiot_staging` / `sakiot_staging` |
+| env file | `/etc/sakiot/production.env` | `/etc/sakiot/staging.env` |
+| web unit | `sakiot-web.service` | `sakiot-staging-web.service` |
+| bot unit | `sakiot-fbi-agent@<release>` | `sakiot-staging-fbi-agent@<release>` |
+| data | `/var/lib/sakiot/data` | `/var/lib/sakiot-staging/data` |
+| releases | `/srv/sakiot` | `/srv/sakiot-staging` |
+| cache | `/var/cache/sakiot` | `/var/cache/sakiot-staging` |
+| frontend docroot | `/var/www/patrykstyla.com` | `/var/www/staging.patrykstyla.com` |
 
-Production and staging share the Cargo target directory and
-`/var/cache/sakiot/promotions`; every instance shares the SQLx test master
-database. Previews build nothing on the VPS (see [Preview slots](#preview-slots)). The same `ops/sakiot-deploy` binary serves
-every target, driven by the env file plus `SAKIOT_WEB_UNIT` and
-`SAKIOT_BOT_UNIT_PREFIX`.
+Both share the Cargo target directory, `/var/cache/sakiot/promotions` and the
+SQLx test master database. The same `ops/sakiot-deploy` binary serves both,
+driven by the env file plus `SAKIOT_WEB_UNIT` and `SAKIOT_BOT_UNIT_PREFIX`.
 
 ## Production priority
 
 As a safeguard, production's web server and bot run in `sakiot.slice`, with a
-CPU weight of 1000 against the default 100 of `system.slice` (staging and
-preview units) and `user.slice` (deploy builds and SSH sessions). While
+CPU weight of 1000 against the default 100 of `system.slice` (staging's
+units) and `user.slice` (deploy builds and SSH sessions). While
 something saturates the CPU, production keeps about 1000/1200 of it; on an
 idle machine the weights change nothing. Inside the slice the bot has a weight
 of 1000 against the web server's default 100, so when both are busy the bot,
@@ -145,8 +168,8 @@ compatibility review.
 ## Deploy engine
 
 `ops/deploy`, the forced command's entry point, dispatches to the Rust engine
-in `ops/sakiot-deploy/`. It takes an exclusive `deploy.lock` per target or
-slot, so different instances deploy concurrently, and a second lock serializes
+in `ops/sakiot-deploy/`. It takes an exclusive `deploy.lock` per target, so
+the two deploy concurrently, and a second lock serializes
 builds in the shared Cargo target directory.
 
 The engine binary is root-owned at
@@ -178,7 +201,7 @@ reachable over SSH) runs the env file check, reports component selection and
 reuse, then stops before any build, migration or service change. A dry run of
 a release that already deployed stops at its tag record, after the env file
 check. Check an instance with
-`sudo -u sakiot /usr/local/lib/sakiot-deploy/bin/sakiot-deploy status {production|staging|preview <slot>}`.
+`sudo -u sakiot /usr/local/lib/sakiot-deploy/bin/sakiot-deploy status {production|staging}`.
 
 The systemd workflows send their job-scoped,
 read-only `GITHUB_TOKEN` over SSH stdin; it authenticates a Git protocol v2
@@ -189,125 +212,6 @@ fetch through an ephemeral askpass file and is deleted when the fetch ends.
 Staging reuses the production engine through `ops/deploy stage <sha>`: it
 builds, migrates `sakiot_staging`, performs the same drain-aware bot handoff
 and health-gated web cutover, and prunes old staging releases.
-
-## Preview slots
-
-A preview slot runs the web server and frontend for one branch, with no
-Discord bot and dev login only, so several branches can be tested side by side
-without touching staging. Bot behavior is exercised on staging.
-
-This path runs while the repository variable `PREVIEW_RUNTIME` is unset. The
-normal one is the [preview runbook](k8s/preview/README.md).
-
-### Automatic lifecycle
-
-The `Deploy preview` workflow handles every pushed branch other than `main`
-(docs-only pushes excepted). It derives a slot from the branch name,
-provisions it if missing (`preview-up`), deploys the commit after CI, and
-tears the slot down when the branch is deleted (`preview-remove`). A branch
-that exists only locally deploys nothing. Deploys to different slots run in
-parallel.
-
-The VPS never builds a branch: its build scripts, proc-macros and package
-installs would run as `sakiot`, which can read every environment's secrets.
-GitHub's runners build the web server (in a `rust:*-bookworm` container, so its
-glibc is no newer than the VPS's) and the frontend, with jobs that hold no
-secret. The deploy job uploads both as one tar archive
-(`preview-upload <slot> <sha> <sha256>`), which the engine checks against the
-digest and keeps in the slot's cache, then deploys it (`preview-ci <slot>
-<sha>`): it unpacks only regular files and directories under `web/web_server`
-and `frontend/dist/`, migrates the slot's database from the commit's SQL, and
-starts the uploaded web server in the slot's sandboxed unit. The frontend's
-`VITE_API_URL` is built in CI as `https://<slot>.preview.patrykstyla.com/api/`,
-so a `VITE_*` value in `preview.env` no longer reaches previews.
-
-The slot name is the branch lowercased, with each run of characters outside
-`[a-z0-9]` replaced by `-`, trimmed and cut to 32 characters
-(`feature/Clip-Editor v2` → `feature-clip-editor-v2`). `feature/foo` and
-`feature_foo` therefore share a slot, and the later push wins it.
-
-To deploy by hand, run **Actions → Deploy preview** from the branch ("Use
-workflow from") and enter the slot. It tests and deploys that branch's head,
-provisioning the slot if needed.
-
-### One-time setup
-
-```sh
-# As root on the VPS, after any ops/ change:
-ops/update-deploy-engine.sh
-# The shared env file, created only if absent:
-test -e /etc/sakiot/preview.env || install -o root -g sakiot -m 0640 ops/preview.env.example /etc/sakiot/preview.env
-$EDITOR /etc/sakiot/preview.env
-# The DNS token, readable by root only:
-install -o root -g root -m 0600 /dev/null /etc/sakiot/preview-cloudflare.env
-$EDITOR /etc/sakiot/preview-cloudflare.env   # CLOUDFLARE_API_TOKEN=...
-```
-
-`CLOUDFLARE_API_TOKEN` (Zone:DNS edit) goes in
-`/etc/sakiot/preview-cloudflare.env`, never in `preview.env`: every preview web
-server loads `preview.env` into its environment, and that token can rewrite
-production's records too. `ops/preview-slot.sh` refuses to provision while
-`preview.env` still holds it.
-
-In `preview.env`, set the shared credentials once: `DEV_ACCOUNT_ID` and
-`DEV_LOGIN_SECRET`, `CERTBOT_EMAIL` for slot certificates, and the JWT,
-registry and database secrets. The Discord OAuth
-values only have to be non-empty. Everything host-specific (`VITE_API_URL`,
-CORS and opener origins) is derived per slot. The media archive is disabled in
-the example; enable `SAKIOT_MEDIA_ARCHIVE_ENABLED` when a branch needs it.
-
-### What `ops/preview-slot.sh` does
-
-The workflow runs it as root through a narrow sudo rule
-(`ops/sudoers/sakiot-deploy`). It is root-owned and validates the slot name,
-so it can only create or remove that slot's resources. Run it by hand to
-provision a slot that is not tied to a branch: `ops/preview-slot.sh <slot>`,
-and `--remove` to tear it down.
-
-- **DNS.** It creates the `A` record `<slot>.preview.patrykstyla.com` through
-  the Cloudflare API. With one wildcard record `*.preview.patrykstyla.com`
-  instead, pass `--no-dns`. Certbot issues each slot's certificate over
-  HTTP-01 either way.
-- **Users and directories.** It creates the `sakiot-preview` user and
-  `sakiot_slot` role once, then the slot's data, deploy, cache, release and
-  web root directories.
-- **Database.** On first creation it copies the staging database and media,
-  so staging needs a migrated schema first. Re-provisioning keeps slot-local
-  data, and every run seeds the dev-login account.
-- **Migrations.** Every deploy applies the branch's pending migrations as
-  `sakiot_slot`, without a backup, with `--ignore-missing` because the staging
-  copy may hold migrations the branch has not merged. Editing a migration
-  after a slot applied it fails the next deploy on its checksum; recreate the
-  slot (`preview-remove`, then `preview-up`) or restore the migration.
-- **Unit and vhost.** It installs the web unit from the staging template and
-  the vhost from `ops/nginx/preview-slot.conf.example`, validates nginx before
-  reloading, and runs `certbot --nginx` when `CERTBOT_EMAIL` is set. The vhost
-  is rendered once, at provisioning, so re-render older slots after the
-  template changes.
-- **Removal.** `--remove` deletes the slot's DNS record, certificate, vhost,
-  unit, database and local media copies. With a key in the root-only
-  `/etc/sakiot/preview-b2-purge.env` (`B2_PURGE_KEY_ID`, `B2_PURGE_KEY_SECRET`),
-  it also hides the B2 objects the slot created: keys in the slot's
-  `media_objects` that staging's lacks. Retained versions stay recoverable.
-  Without the key, the B2 purge is skipped with a warning. Hiding is a write, so
-  the key needs no `deleteFiles`: restrict it to the staging bucket with
-  `listBuckets,listFiles,readFiles,writeFiles`, as checked 2026-11-07 by
-  uploading and hiding a test object with `rclone`.
-
-A `preview-ci` deploy loads the shared `preview.env` and rewrites these tokens
-per slot. It writes the resulting port, origins and `DISCORD_REDIRECT_URI` into
-the release's `web/service.env`, which the unit reads after the shared file:
-
-| in `preview.env` | per slot |
-|---|---|
-| `PORT` (8903) | `8903 + hash(slot)` |
-| `sakiot_preview` | `sakiot_preview_<slot>` |
-| `sakiot-preview` | `sakiot-preview-<slot>` |
-| `preview.patrykstyla.com` | `<slot>.preview.patrykstyla.com` |
-
-That rewrite is why the shared role is called `sakiot_slot`: a role name
-containing `sakiot_preview` would turn into a per-slot role that does not
-exist.
 
 ## Sandbox denials
 

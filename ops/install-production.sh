@@ -18,16 +18,14 @@ if ! id sakiot >/dev/null 2>&1; then
   useradd --create-home --home-dir /var/lib/sakiot --shell /bin/bash sakiot
 fi
 passwd -l sakiot >/dev/null
-# Staging and preview slots run as their own users, which cannot read
-# production's env file, backup key, data, or processes. sakiot deploys and
-# runs production, and joins their groups to publish releases and manage data.
-for runtime_user in sakiot-staging sakiot-preview; do
-  if ! id "${runtime_user}" >/dev/null 2>&1; then
-    useradd --system --user-group --home-dir /nonexistent --no-create-home \
-      --shell /usr/sbin/nologin "${runtime_user}"
-  fi
-done
-usermod -a -G sakiot-staging,sakiot-preview sakiot
+# Staging runs as its own user, which cannot read production's env file,
+# backup key, data, or processes. sakiot deploys and runs production, and joins
+# its group to publish releases and manage data.
+if ! id sakiot-staging >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir /nonexistent --no-create-home \
+    --shell /usr/sbin/nologin sakiot-staging
+fi
+usermod -a -G sakiot-staging sakiot
 
 install -d -o root -g sakiot -m 0750 /etc/sakiot
 install -d -o sakiot -g sakiot -m 0750 \

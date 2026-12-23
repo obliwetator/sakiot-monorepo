@@ -9,9 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::admin_api::AdminApi;
 use crate::clock::Clock;
-use crate::components::{
-    Component, all_components, component_selected, components_for_paths, preview_components,
-};
+use crate::components::{Component, all_components, component_selected, components_for_paths};
 use crate::config::{Config, Mode, Request, Target};
 use crate::env_check;
 use crate::fsx;
@@ -90,21 +88,6 @@ fn warn_if_engine_stale(deps: &Deps, source_repo: &Path, sha: &str) {
     }
 }
 
-/// `sqlx migrate run` for a deploy without a pre-migrate backup. A preview
-/// slot's database starts as a staging snapshot, which can hold migrations
-/// the branch does not have yet; sqlx refuses to run past an applied
-/// migration it cannot find, so previews ignore those.
-fn migrate_run_args(source: &str, target: Target) -> Vec<String> {
-    let mut args: Vec<String> = ["migrate", "run", "--source", source]
-        .into_iter()
-        .map(String::from)
-        .collect();
-    if target == Target::Preview {
-        args.push("--ignore-missing".into());
-    }
-    args
-}
-
 pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
     request.validate()?;
     let mode = request.mode;
@@ -139,8 +122,8 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         fsx::ensure_dir_mode(dir, 0o750)?;
     }
     // The data directory belongs to the instance's runtime user, which for
-    // staging and previews is not the deploy user (install-production.sh,
-    // preview-slot.sh), and the services create what they write inside it.
+    // staging is not the deploy user (install-production.sh), and the services
+    // create what they write inside it.
     // Only make sure it exists: changing its mode would fail for another
     // owner and strip the group access the deploy user relies on.
     std::fs::create_dir_all(&config.data_dir)
@@ -208,14 +191,6 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         changed_paths = Some(paths);
         components
     };
-    // Preview slots always migrate and deploy the web server and frontend, and
-    // never deploy the bot (`preview_components`). Without the bot there is no
-    // blue/green bot handoff.
-    let components: Vec<Component> = if target == Target::Preview {
-        preview_components()
-    } else {
-        components
-    };
     if components.is_empty() {
         log("documentation-only release; no application components selected");
     }
@@ -272,23 +247,9 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         }
     }
 
-    // A preview deploys the build CI uploaded and never builds: a branch's
-    // build scripts must not run here (preview_upload.rs).
-    let mut _preview_build: Option<crate::preview_upload::Unpacked> = None;
-    if target == Target::Preview {
-        let bundle = crate::preview_upload::Uploads::of(config).unpack(sha)?;
-        log(format!("deploying the uploaded build of {sha}"));
-        reuse_web = Some(bundle.path().to_path_buf());
-        reuse_frontend = Some(bundle.path().to_path_buf());
-        _preview_build = Some(bundle);
-    }
-
     let build_bot = component_selected(Component::Bot, &components) && reuse_bot.is_none();
     let build_web = component_selected(Component::Web, &components) && reuse_web.is_none();
     let build_rust = build_bot || build_web;
-    if target == Target::Preview && build_rust {
-        bail!("a preview deploys only its uploaded build");
-    }
 
     if request.dry_run {
         log(format!(
@@ -379,7 +340,7 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         } else {
             log("building FBI Agent");
             let mut args = vec!["build", "--release", "--locked", "--bin", "fbi_agent"];
-            if matches!(target, Target::Staging | Target::Preview) {
+            if target == Target::Staging {
                 args.extend(["--features", "loadtest"]);
             }
             deps.runner.run(
@@ -412,7 +373,7 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         } else {
             log("building web server");
             let mut args = vec!["build", "--release", "--locked", "--bin", "web_server"];
-            if matches!(target, Target::Staging | Target::Preview) {
+            if target == Target::Staging {
                 args.extend(["--features", "dev-login"]);
             }
             deps.runner.run(
@@ -520,10 +481,12 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
         ]))?;
         if config.skip_db_backup {
             log("SAKIOT_SKIP_DB_BACKUP=1: applying migrations without a pre-migrate backup");
-            deps.runner.run(&Cmd::new("sqlx").args(migrate_run_args(
+            deps.runner.run(&Cmd::new("sqlx").args([
+                "migrate",
+                "run",
+                "--source",
                 &migrations_source.display().to_string(),
-                target,
-            )))?;
+            ]))?;
         } else {
             (deps.require_command)("pg_dump")?;
             (deps.require_command)("age")?;
@@ -545,7 +508,6 @@ pub fn run(request: &Request, config: &Config, deps: &Deps) -> Result<()> {
     // Service handoff under the bot recovery scope.
     let mut bot = BotHandoff::default();
     let release = ServiceRelease {
-        target,
         release_id: &release_id,
         timestamp: &timestamp,
         components: &components,
@@ -637,21 +599,4 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
         .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn previews_migrate_past_migrations_the_branch_lacks() {
-        assert_eq!(
-            migrate_run_args("/m", Target::Preview),
-            ["migrate", "run", "--source", "/m", "--ignore-missing"]
-        );
-        assert_eq!(
-            migrate_run_args("/m", Target::Staging),
-            ["migrate", "run", "--source", "/m"]
-        );
-    }
 }

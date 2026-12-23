@@ -8,7 +8,7 @@ trap 'rm -rf "${temporary}"' EXIT
 mkdir -p "${temporary}/ops/ssh"
 cp "${test_dir}/../ssh/forced-command" "${temporary}/ops/ssh/forced-command"
 sed -i "s|/etc/sakiot/production-k3s|${temporary}/production|g" "${temporary}/ops/ssh/forced-command"
-sed -i "s|/etc/sakiot/staging-shadow.lock|${temporary}/shadow.lock|g" "${temporary}/ops/ssh/forced-command"
+sed -i "s|/etc/sakiot/staging-shadow.lock|${temporary}/staging.lock|g" "${temporary}/ops/ssh/forced-command"
 sed -i "s|/etc/sakiot/staging-k3s.active|${temporary}/staging.active|g" "${temporary}/ops/ssh/forced-command"
 cat >"${temporary}/ops/deploy" <<'EOF'
 #!/usr/bin/env bash
@@ -23,11 +23,11 @@ shift
 exec "$@"
 EOF
 chmod +x "${temporary}/bin/sudo"
-cat >"${temporary}/ops/preview-slot.sh" <<'EOF'
+cat >"${temporary}/helper" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*"
 EOF
-chmod +x "${temporary}/ops/preview-slot.sh"
+chmod +x "${temporary}/helper"
 
 sha="0123456789abcdef0123456789abcdef01234567"
 actual="$(
@@ -74,34 +74,8 @@ rollback_actual="$(
 
 # The preview key: preview verbs only.
 digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-preview_upload_actual="$(
-  SSH_ORIGINAL_COMMAND="preview-upload clip-editor ${sha} ${digest}" \
-    "${temporary}/ops/ssh/forced-command" preview
-)"
-[[ "${preview_upload_actual}" == "0|preview-upload clip-editor ${sha} ${digest}" ]]
-
-preview_ci_actual="$(
-  SSH_ORIGINAL_COMMAND="preview-ci clip-editor ${sha}" \
-    "${temporary}/ops/ssh/forced-command" preview
-)"
-[[ "${preview_ci_actual}" == "1|preview-ci clip-editor ${sha}" ]]
-
-preview_up_actual="$(
-  PATH="${temporary}/bin:${PATH}" \
-  SSH_ORIGINAL_COMMAND="preview-up clip-editor" \
-    "${temporary}/ops/ssh/forced-command" preview
-)"
-[[ "${preview_up_actual}" == "clip-editor" ]]
-
-preview_remove_actual="$(
-  PATH="${temporary}/bin:${PATH}" \
-  SSH_ORIGINAL_COMMAND="preview-remove clip-editor" \
-    "${temporary}/ops/ssh/forced-command" preview
-)"
-[[ "${preview_remove_actual}" == "clip-editor --remove" ]]
-
 mkdir -p "${temporary}/ops/k8s/preview"
-cp "${temporary}/ops/preview-slot.sh" "${temporary}/ops/k8s/preview/preview.py"
+cp "${temporary}/helper" "${temporary}/ops/k8s/preview/preview.py"
 for action in deploy rollback remove; do
   actual="$(PATH="${temporary}/bin:${PATH}" \
     SSH_ORIGINAL_COMMAND="preview-k3s-${action} one ${digest}" \
@@ -132,13 +106,9 @@ for command in \
   fi
 done
 for command in \
-  "preview-upload clip-editor ${sha} ${digest}" \
-  "preview-ci clip-editor ${sha}" \
   "preview-k3s-deploy one ${digest}" \
   "preview-k3s-remove one ${digest}" \
-  "preview-k3s-rollback one ${digest}" \
-  "preview-up clip-editor" \
-  "preview-remove clip-editor"; do
+  "preview-k3s-rollback one ${digest}"; do
   if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="${command}" \
     "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
     echo "the deploy key reached '${command}'" >&2
@@ -149,12 +119,6 @@ done
 if SSH_ORIGINAL_COMMAND="staging ${sha}" \
   "${temporary}/ops/ssh/forced-command" other >/dev/null 2>&1; then
   echo "forced command accepted an unknown key" >&2
-  exit 1
-fi
-
-if SSH_ORIGINAL_COMMAND="preview-upload clip-editor ${sha} ${digest}; id" \
-  "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
-  echo "forced command accepted shell metacharacters in preview-upload" >&2
   exit 1
 fi
 
@@ -170,18 +134,6 @@ if SSH_ORIGINAL_COMMAND="staging main" \
   exit 1
 fi
 
-if SSH_ORIGINAL_COMMAND="preview-up Bad_Slot" \
-  "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
-  echo "forced command accepted invalid slot name in preview-up" >&2
-  exit 1
-fi
-
-if SSH_ORIGINAL_COMMAND="preview-remove 'x; rm -rf /'" \
-  "${temporary}/ops/ssh/forced-command" preview >/dev/null 2>&1; then
-  echo "forced command accepted shell metacharacters in preview-remove" >&2
-  exit 1
-fi
-
 if SSH_ORIGINAL_COMMAND="release v1.2.3 ${sha}; id" \
   "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
   echo "forced command accepted shell metacharacters" >&2
@@ -194,35 +146,39 @@ if SSH_ORIGINAL_COMMAND="bash" \
   exit 1
 fi
 
-# Test the opt-in path with a temporary lock and stub helper only.
-mkdir -p "${temporary}/ops/k8s/shadow"
-cat >"${temporary}/ops/k8s/shadow/shadow.py" <<'STUB'
-#!/usr/bin/env bash
-if [[ $1 == before-primary ]]; then
-  echo parked
-  exit 0
+# Retired verbs stay refused for either key.
+for command in \
+  "preview-upload clip-editor ${sha} ${digest}" \
+  "preview-ci clip-editor ${sha}" \
+  "preview-up clip-editor" \
+  "preview-remove clip-editor" \
+  "staging-shadow-deploy" \
+  "staging-shadow-check" \
+  "staging-shadow-park"; do
+  for key in "" preview; do
+    if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="${command}" \
+      "${temporary}/ops/ssh/forced-command" ${key:+"${key}"} >/dev/null 2>&1; then
+      echo "forced command accepted the retired '${command}'" >&2
+      exit 1
+    fi
+  done
+done
+
+# A legacy staging deploy waits for the lock that k3s operations hold.
+touch "${temporary}/staging.lock"
+exec 7<"${temporary}/staging.lock"
+flock -x 7
+if SSH_ORIGINAL_COMMAND="staging-ci $sha" \
+  timeout 1 "${temporary}/ops/ssh/forced-command" 7<&- >/dev/null 2>&1; then
+  echo "a legacy staging deploy ignored the staging lock" >&2
+  exit 1
 fi
-echo "$*"
-STUB
-chmod +x "${temporary}/ops/k8s/shadow/shadow.py"
-touch "${temporary}/shadow.lock"
-for action in deploy check park; do
-  actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-shadow-$action" \
-    "${temporary}/ops/ssh/forced-command")"
-  [[ $actual == "$action" ]]
-  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-shadow-$action" \
-      "${temporary}/ops/ssh/forced-command" preview 2>/dev/null; then exit 1; fi
-done
-for bad in before-primary "deploy extra" "park; id" remove; do
-  if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-shadow-$bad" \
-      "${temporary}/ops/ssh/forced-command" 2>/dev/null; then exit 1; fi
-done
-actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-ci $sha prepare v1.2.3" \
-    "${temporary}/ops/ssh/forced-command")"
-[[ "$actual" == $'parked\n'"1|stage-ci $sha --prepare-production v1.2.3" ]]
+exec 7<&-
+actual="$(SSH_ORIGINAL_COMMAND="staging-ci $sha prepare v1.2.3" "${temporary}/ops/ssh/forced-command")"
+[[ "$actual" == "1|stage-ci $sha --prepare-production v1.2.3" ]]
 
 mkdir -p "${temporary}/ops/k8s/staging"
-cp "${temporary}/ops/preview-slot.sh" "${temporary}/ops/k8s/staging/staging.py"
+cp "${temporary}/helper" "${temporary}/ops/k8s/staging/staging.py"
 touch "${temporary}/staging.active"
 for action in cutover deploy verify rollback fallback; do
   actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="staging-k3s-${action}" \
@@ -233,7 +189,7 @@ for action in cutover deploy verify rollback fallback; do
     exit 1
   fi
 done
-for command in "staging-k3s-deploy extra" "staging-k3s-cutover; id" "staging-shadow-deploy" \
+for command in "staging-k3s-deploy extra" "staging-k3s-cutover; id" \
     "staging $sha" "staging-ci $sha" "staging-ci $sha prepare v1.2.3"; do
   if PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="$command" \
       "${temporary}/ops/ssh/forced-command" >/dev/null 2>&1; then
@@ -244,7 +200,7 @@ done
 [[ $(SSH_ORIGINAL_COMMAND="release-ci v1.2.3 $sha" "${temporary}/ops/ssh/forced-command") == "1|release-ci v1.2.3 $sha" ]]
 
 mkdir -p "${temporary}/ops/k8s/production"
-cp "${temporary}/ops/preview-slot.sh" "${temporary}/ops/k8s/production/production.py"
+cp "${temporary}/helper" "${temporary}/ops/k8s/production/production.py"
 touch "${temporary}/production.lock"
 for action in preflight candidate cutover deploy verify rollback fallback; do
   actual="$(PATH="${temporary}/bin:${PATH}" SSH_ORIGINAL_COMMAND="production-k3s-${action}" \

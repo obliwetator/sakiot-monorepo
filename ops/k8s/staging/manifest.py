@@ -19,8 +19,8 @@ def templates():
     # A host update is needed only when the renderer or its inputs change.
     root = HERE.parent
     files = [HERE / name for name in ("manifest.py", "staging.py", "nginx.conf")]
-    files += [root / name for name in ("shadow/shadow.py", "preview/assets.py",
-                                       "preview/resources.py", "preview/preview.py", "preview/admission.py")]
+    files += [root / name for name in ("preview/assets.py", "preview/resources.py", "preview/preview.py",
+                                       "preview/admission.py")]
     for base in (HERE / "base", root / "preview/base"):
         files.extend(sorted(base.glob("*.yaml")))
     return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in files)).hexdigest()

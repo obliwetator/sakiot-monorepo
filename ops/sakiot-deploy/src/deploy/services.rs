@@ -78,7 +78,6 @@ impl BotHandoff {
 pub const FRONTEND_PUBLISH_SCRIPT: &str = "/usr/local/lib/sakiot-deploy/frontend-publish.sh";
 
 pub(super) struct ServiceRelease<'a> {
-    pub(super) target: Target,
     pub(super) release_id: &'a str,
     /// When the release was cut, the timestamp that ends `release_id`.
     pub(super) timestamp: &'a str,
@@ -104,7 +103,6 @@ pub(super) fn deploy_services(
     bot: &mut BotHandoff,
 ) -> Result<()> {
     let ServiceRelease {
-        target,
         release_id,
         timestamp,
         components,
@@ -221,9 +219,6 @@ pub(super) fn deploy_services(
         } else {
             active_bot_grpc
         };
-        // Preview slots share preview.env, whose PORT is the base value; the
-        // per-slot port (derived from the slot name at config load) lands in
-        // the release service.env so each slot's web server binds its own.
         let port_override = std::env::var("PORT").ok().filter(|value| !value.is_empty());
         let mut service_env = format!(
             "RELEASE_ID={release_id}\nSAKIOT_DATA_DIR={}\nGRPC_ADDRESS=http://{grpc_address}",
@@ -231,23 +226,6 @@ pub(super) fn deploy_services(
         );
         if let Some(port) = port_override {
             service_env.push_str(&format!("\nPORT={port}"));
-        }
-        // Slot-correct host variables for preview: the shared preview.env
-        // carries the base host, so the web server gets its own subdomain via
-        // the release env (later EnvironmentFile wins in the unit). Same for
-        // DATABASE_URL: the shared file names the base database, and the
-        // per-slot database would otherwise not exist.
-        if target == Target::Preview {
-            for key in [
-                "CORS_ALLOWED_ORIGIN",
-                "OAUTH_ALLOWED_OPENER_ORIGINS",
-                "DISCORD_REDIRECT_URI",
-                "DATABASE_URL",
-            ] {
-                if let Ok(value) = std::env::var(key) {
-                    service_env.push_str(&format!("\n{key}={value}"));
-                }
-            }
         }
         fsx::write_line(&artifact_dir.join("web/service.env"), &service_env)?;
         std::fs::set_permissions(

@@ -1,16 +1,9 @@
 # Validate with visudo -cf before installing as /etc/sudoers.d/sakiot-deploy.
 # The root-owned wrapper validates every action and unit name.
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/systemctl-wrapper *
-# Slot lifecycle for auto-provisioned branch previews (preview-up /
-# preview-remove in ssh/forced-command). preview-slot.sh is root-owned,
-# read-only for sakiot, and validates its slot argument itself; it can only
-# add/remove DNS records, nginx vhosts, systemd units, certs, and databases
-# for a valid slot name.
-sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/preview-slot.sh *
 # Only the installed helper renders manifests and controls preview resources.
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/preview/preview.py *
-# Primary and shadow helpers accept only fixed staging operations.
+# Staging operations accept no additional command arguments.
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/staging/staging.py cutover, /usr/local/lib/sakiot-deploy/k8s/staging/staging.py deploy, /usr/local/lib/sakiot-deploy/k8s/staging/staging.py verify, /usr/local/lib/sakiot-deploy/k8s/staging/staging.py rollback, /usr/local/lib/sakiot-deploy/k8s/staging/staging.py fallback
-sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py deploy, /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py check, /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py park, /usr/local/lib/sakiot-deploy/k8s/shadow/shadow.py before-primary
 # Production operations accept no additional command arguments.
 sakiot ALL=(root) NOPASSWD: /usr/local/lib/sakiot-deploy/k8s/production/production.py candidate, /usr/local/lib/sakiot-deploy/k8s/production/production.py preflight, /usr/local/lib/sakiot-deploy/k8s/production/production.py cutover, /usr/local/lib/sakiot-deploy/k8s/production/production.py deploy, /usr/local/lib/sakiot-deploy/k8s/production/production.py verify, /usr/local/lib/sakiot-deploy/k8s/production/production.py rollback, /usr/local/lib/sakiot-deploy/k8s/production/production.py fallback

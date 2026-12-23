@@ -51,7 +51,7 @@ class Contracts(unittest.TestCase):
             stage = dict(revision=SHA, version="1.2.3", schema_head="00000000000000_base.sql",
                          migrations={"00000000000000_base.sql": "c"*96}, components={})
             for name in manifest.COMPONENTS:
-                stage["components"][name] = dict(repository=st.shadow.REGISTRY+name,
+                stage["components"][name] = dict(repository=manifest.REGISTRY+"/sakiot-"+name,
                     variant=manifest.catalog.variant(name, env), revision="b"*40, digest=RELEASE["images"][name])
             catalog["environments"][env] = stage
         self.assertEqual(manifest.select(catalog, SHA, "123"),
@@ -284,8 +284,59 @@ class Contracts(unittest.TestCase):
             self.assertFalse(st.reversible(dict(LEDGER, **{"20260101000000": "e"*96}), LEDGER))
             self.assertFalse(st.reversible(dict(ahead, **{"20260102000000": "d"*96}), LEDGER))
 
+    def test_settings_are_allowlisted(self):
+        archive = {name: "s3" for name in st.ARCHIVE}
+        secret = dict(ENV, SAKIOT_MEDIA_S3_ACCESS_KEY_ID="hidden", BACKUP_DATABASE_URL="hidden")
+        self.assertNotIn("hidden", json.dumps(st.split_settings(secret)))
+        self.assertEqual(st.web_settings(ENV)["DATABASE_URL"],
+                         "postgres://sakiot_staging:pass@172.18.0.1/sakiot_staging")
+        with self.assertRaisesRegex(RuntimeError, "missing staging web settings"):
+            st.web_settings(dict(ENV, SAKIOT_MEDIA_ARCHIVE_ENABLED="1"))
+        enabled = st.split_settings(dict(ENV, **archive, SAKIOT_MEDIA_ARCHIVE_ENABLED="on"))
+        for name in ("web", "bot"):
+            self.assertLessEqual(archive.items(), enabled[name].items())
+        for key, value in [("DB_MAX_CONNECTIONS", "20"), ("PORT", "8900"), ("SAKIOT_DATA_DIR", "/data"),
+                           ("DATABASE_URL", ENV["DATABASE_URL"] + "?host=other"),
+                           ("DATABASE_URL", ENV["DATABASE_URL"].replace("staging", "production"))]:
+            with self.assertRaisesRegex(RuntimeError, "unexpected staging"):
+                st.web_settings(dict(ENV, **{key: value}))
+
+    def test_volumes_keep_their_data_and_assets_outlive_a_release(self):
+        for name, path in (("media", "/var/lib/sakiot-staging/data"), ("bundles", str(st.BUNDLES))):
+            spec = st.volume(name, "node")["spec"]
+            self.assertEqual(spec["persistentVolumeReclaimPolicy"], "Retain")
+            self.assertEqual(spec["claimRef"], {"namespace": st.NS, "name": name})
+            self.assertEqual(spec["local"]["path"], path)
+        obj = stack()
+        rel = dict(RELEASE, config=CONFIG)
+        for action in ("stage", "commit"):
+            pod = obj.job(action, rel, "attempt")["spec"]["template"]["spec"]
+            self.assertEqual(pod["containers"][0]["command"][-1], "30")
+            self.assertNotIn("secretRef", json.dumps(pod))
+            self.assertNotIn("sakiot-preview", json.dumps(pod))
+        for action in ("seed", "remove"):
+            with self.assertRaises(ValueError):
+                obj.job(action, rel, "attempt")
+
+    def test_collector_requires_private_publish_and_narrow_egress(self):
+        binding = '[{"HostIp":"172.18.0.1","HostPort":"4317"}]'
+        with patch.object(st.preview, "run", return_value=binding + " 172.18.0.3") as inspect:
+            self.assertEqual(st.collector_address(), "172.18.0.3")
+            for bad in ("null 172.18.0.3", binding.replace("172.18.0.1", "127.0.0.1") + " 172.18.0.3",
+                        binding + " 10.0.0.5"):
+                inspect.return_value = bad
+                with self.assertRaises(RuntimeError):
+                    st.collector_address()
+        spec = stack().collector_policy()["spec"]
+        self.assertEqual(spec["podSelector"]["matchExpressions"],
+                         [{"key": "app", "operator": "In", "values": ["web", "bot"]}])
+        self.assertEqual(spec["egress"], [{
+            "to": [{"ipBlock": {"cidr": "172.18.0.1/32"}}, {"ipBlock": {"cidr": "172.18.0.3/32"}}],
+            "ports": [{"protocol": "TCP", "port": 4317}],
+        }])
+
     def test_missing_collector_blocks_everything_but_rollback(self):
-        with patch.object(st.shadow.preview, "run", return_value="null "):
+        with patch.object(st.preview, "run", return_value="null "):
             for action in ("deploy", "cutover", "verify"):
                 with self.assertRaises(ValueError):
                     st.collector(action)

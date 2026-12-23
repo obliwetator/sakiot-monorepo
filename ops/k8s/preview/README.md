@@ -2,8 +2,8 @@
 
 [Deploy preview](../../../.github/workflows/deploy-preview.yml) has deployed
 branches to k3s since 2026-12-16 (`PREVIEW_RUNTIME=k3s`). Only one slot runs at a
-time. The sections on preparing the host and switching are for setting this up
-again.
+time. The sections on preparing the host and the first slot are for setting this
+up again.
 
 ## What a slot gets
 
@@ -34,9 +34,9 @@ again.
 ## Prepare the host once
 
 Use a reviewed checkout containing the workflow and the matching scripts.
-Keep `PREVIEW_RUNTIME` unset. Check the existing k3s guard, namespace policy,
-CoreDNS, local-path provisioner and host PostgreSQL 16+ listener first.
-The host needs Python 3.10+, kubectl, psql, nginx with HTTP/2, jq, curl and
+Keep `PREVIEW_RUNTIME` unset, so that pushes deploy nothing yet. Check the
+existing k3s guard, namespace policy, CoreDNS, local-path provisioner and host
+PostgreSQL 16+ listener first. The host needs Python 3.10+, kubectl, psql, nginx with HTTP/2, jq, curl and
 Certbot with the Cloudflare DNS plugin. On a Debian host with packaged
 Certbot, install the plugin with `sudo apt-get install python3-certbot-dns-cloudflare`.
 
@@ -75,22 +75,20 @@ The default in `/etc/sakiot/k3s-preview/slots` is 1. Raise it to 2 or 3 only
 after measuring memory, CPU, storage and database headroom. The default
 `other-pools` allowance is 62 for two systemd web pools of 20, two listeners,
 two composition children with three connections each, the staging test pool
-of four and two five-connection bots. Increase it for extra drains, legacy
-previews or larger pools. The helper subtracts reserved connections, 20 for
-maintenance and spare capacity, and the larger of that allowance and observed
+of four and two five-connection bots. Increase it for extra drains or larger
+pools. The helper subtracts reserved connections, 20 for maintenance and spare capacity, and the larger of that allowance and observed
 non-preview clients. At 100 with three reserved this leaves 15. Each preview
 web process can use 12, so a single slot fits. Web updates use Recreate
 with a short preview outage if an additional 12 cannot fit, otherwise a
 rolling update. Total planned preview usage is capped at 36. These are
 admission calculations. Each database role has its own 24-connection limit.
 
-## Test and switch
+## Test and turn on
 
 1. Keep the existing `preview` GitHub environment and its four SSH secrets.
    In Actions → Deploy preview, choose the reviewed branch, operation
-   `deploy` and an unused slot such as `trial-one`. Explicit operations use
-   k3s even before the repository switch. Avoid reusing a live systemd
-   hostname. The two paths reject slots managed by the other.
+   `deploy` and an unused slot such as `trial-one`. Manual runs work whatever
+   `PREVIEW_RUNTIME` says.
 2. Check both Services, open the preview over HTTPS and test dev login.
    The slot's generated login secret is in its root-only state file.
    To copy only the login secret locally on the operator's terminal use
@@ -103,10 +101,8 @@ admission calculations. Each database role has its own 24-connection limit.
    change keeps the web pod UID and that a tab opened on the prior bundle
    can load old chunks. Exercise the `rollback` and `remove` operations from
    that branch. Remove manually named slots before deleting the branch.
-4. After the canary succeeds, drain any legacy previews using their existing
-   cleanup workflow. Allow open tabs to finish before retiring a hostname.
-   Set the repository Actions variable `PREVIEW_RUNTIME` to `k3s`. Branches
-   need the updated workflow. Non-main pushes then use branch-derived slots
+4. After the canary succeeds, set the repository Actions variable
+   `PREVIEW_RUNTIME` to `k3s`. Non-main pushes then use branch-derived slots
    and deletion tears those slots down. A branch fingerprint prevents an
    accidental collision after slugging. All preview workflows share a key,
    so the fingerprint is not authentication between contributors.
@@ -160,11 +156,6 @@ SHA can differ.
   Slot-local edits and uploads are disposable. For pull credential rotation,
   replace the root-only `/etc/sakiot/k3s-preview/docker.json` with a Docker
   auth file for `ghcr.io` and redeploy each slot before retiring the old token.
-- **Return to systemd.** Pause branch pushes, finish pending operations,
-  remove the k3s slots and unset `PREVIEW_RUNTIME`. Dispatch the default
-  operation for each desired legacy slot. Their exact nginx entries win.
-  The legacy helper retains its own B2 purge and DNS cleanup. The shared
-  wildcard, certificate and k3s installer can stay in place for another trial.
 
 ## Repeatable checks
 

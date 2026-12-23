@@ -17,8 +17,7 @@ GitHub reaches it over SSH as the `sakiot` user, through a forced command.
 | go back to systemd | [systemd fallback](SYSTEMD_FALLBACK.md) |
 
 Staging moved to k3s on 2026-12-18 and production on 2026-12-23. The systemd
-units, releases and deploy engine are kept, stopped, as the fallback. The
-[staging shadow](k8s/shadow/README.md) was a rehearsal and stays parked.
+units, releases and deploy engine are kept, stopped, as the fallback.
 
 ## Environments
 
@@ -209,7 +208,7 @@ take over from a running systemd instance.
    env files, database and media from their off-server copies now.
 2. Install the cluster: `ops/k8s/spike/install.sh`, then `check.sh`. It pins
    k3s and loads the guard that keeps the cluster's ports private.
-3. Follow the preview, shadow, staging and production runbooks, in that order.
+3. Follow the preview, staging and production runbooks, in that order.
    Each has an `install.sh` that later ones build on.
 
 Install Git, Rust, Bun, `protoc`, OpenSSL development headers, FFmpeg,
@@ -257,10 +256,9 @@ REVOKE CONNECT, TEMPORARY ON DATABASE sakiot_rouvas FROM PUBLIC;
 GRANT CONNECT, TEMPORARY ON DATABASE sakiot_rouvas TO sakiot;
 ```
 
-The installer creates the `sakiot`, `sakiot-staging` and `sakiot-preview`
-users, the production and staging directories, the systemd units, a restricted
-`authorized_keys` line, and a root-owned systemd command validator behind
-narrow sudo rules. Check that the key line contains `restrict` and the forced
+The installer creates the `sakiot` and `sakiot-staging` users, the production
+and staging directories, the systemd units, a restricted `authorized_keys`
+line, and a root-owned systemd command validator behind narrow sudo rules. Check that the key line contains `restrict` and the forced
 command. It also installs the backup scripts under
 `/usr/local/lib/sakiot-deploy/backup` and the backup and restore-test timers
 (see [Database backups](#database-backups)).
@@ -295,9 +293,10 @@ printf 'restrict,command="/usr/local/lib/sakiot-deploy/ssh/forced-command previe
 ```
 
 Three repository variables say who owns each environment: `STAGING_RUNTIME`,
-`PRODUCTION_RUNTIME` and `PREVIEW_RUNTIME`, all `k3s`. Unset means `systemd`, and
-`paused` blocks deploys during a handoff. Changing one never moves anything by
-itself.
+`PRODUCTION_RUNTIME` and `PREVIEW_RUNTIME`, all `k3s`. For the first two, unset
+means `systemd` and `paused` blocks deploys during a handoff. Previews run only
+on k3s, and any other value pauses the automatic ones. Changing one never moves
+anything by itself.
 
 The images are public, like the repository, so nothing secret may enter a build.
 The VPS pulls them with its own read-only GHCR credential.
@@ -366,9 +365,7 @@ replaced by `-`, trimmed and cut to 32 characters (`feature/Clip-Editor v2` →
 
 Only one slot runs at a time, to leave database connections for production: a
 second branch's deploy fails until the first slot is removed. The
-[preview runbook](k8s/preview/README.md) covers operation and recovery. The
-systemd slots, `ops/preview-slot.sh` and its B2 purge key are described with the
-[fallback](SYSTEMD_FALLBACK.md#preview-slots).
+[preview runbook](k8s/preview/README.md) covers operation and recovery.
 
 ## nginx and realtime
 

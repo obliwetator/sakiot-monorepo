@@ -96,8 +96,6 @@ def snapshot(run, state, target):
             if ns.startswith("preview-"):
                 slots.add(ns)
             elif ns not in DATABASES:
-                if ns == "staging-shadow":
-                    raise Busy("park the staging shadow before production admission")
                 continue
             status = item.get("status", {})
             if kind == "pods":
@@ -122,9 +120,6 @@ def snapshot(run, state, target):
         lines = run(["systemctl", "list-units", "--no-legend", "--plain",
                      "--state=active,activating,deactivating", pattern])
         counts[key] += len(lines.splitlines())
-    if run(["systemctl", "list-units", "--no-legend", "--plain", "--state=active,activating,deactivating",
-            "sakiot-preview-*-web.service"]):
-        raise Busy("stop legacy preview services")
     return counts, slots
 
 

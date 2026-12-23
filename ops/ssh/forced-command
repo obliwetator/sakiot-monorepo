@@ -8,7 +8,7 @@ original="${SSH_ORIGINAL_COMMAND:-}"
 # production deploys; the preview key (authorized with `forced-command
 # preview`) runs only the preview verbs. Branch workflows hold the preview
 # key, so nothing it reaches may touch staging or production, or run a
-# branch's code here: a preview deploys a build CI made and uploaded.
+# branch's code on the host.
 case "${1:-}" in
   "") key=deploy ;;
   preview) key=preview ;;
@@ -22,31 +22,6 @@ if [[ "${key}" == "preview" ]]; then
   if [[ "${original}" =~ ^preview-k3s-(deploy|rollback|remove)\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{64})$ ]]; then
     exec sudo -n "${script_dir}/k8s/preview/preview.py" \
       "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-  fi
-
-  # Legacy preview verbs bypass the shared cluster budget.
-  [[ ! -e /etc/sakiot/production-k3s.active ]] || exit 126
-
-  if [[ "${original}" =~ ^preview-upload\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{40})\ ([0-9a-f]{64})$ ]]; then
-    exec "${script_dir}/deploy" preview-upload \
-      "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-  fi
-
-  if [[ "${original}" =~ ^preview-ci\ ([a-z0-9][a-z0-9-]{0,31})\ ([0-9a-f]{40})$ ]]; then
-    export SAKIOT_GITHUB_TOKEN_STDIN=1
-    exec "${script_dir}/deploy" preview-ci "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-  fi
-
-  # Slot lifecycle (auto-provisioned branches). Runs ops/preview-slot.sh as
-  # root through the sudo rule in ops/sudoers/sakiot-deploy; the script
-  # validates the slot name and is root-owned, so these verbs cannot reach
-  # outside it.
-  if [[ "${original}" =~ ^preview-up\ ([a-z0-9][a-z0-9-]{0,31})$ ]]; then
-    exec sudo -n "${script_dir}/preview-slot.sh" "${BASH_REMATCH[1]}"
-  fi
-
-  if [[ "${original}" =~ ^preview-remove\ ([a-z0-9][a-z0-9-]{0,31})$ ]]; then
-    exec sudo -n "${script_dir}/preview-slot.sh" "${BASH_REMATCH[1]}" --remove
   fi
 
   echo "rejected preview command" >&2
@@ -94,18 +69,12 @@ if [[ "${original}" =~ ^rollback\ (v[0-9][0-9A-Za-z._-]*)\ ([0-9a-f]{40})\ --all
     --allow-schema-mismatch
 fi
 
-# Serialize shadow changes with the entire primary handoff. Keep FD 9
-# open across exec so the engine can take its own deploy.lock normally.
+# Serialize every staging operation on one lock, which bootstrap creates (its
+# name dates from the k3s rehearsal). Keep FD 9 open across exec so the engine
+# can take its own deploy.lock normally.
 lock_staging() {
   exec 9</etc/sakiot/staging-shadow.lock
   flock -x 9
-}
-
-require_systemd() {
-  [[ ! -e /etc/sakiot/staging-k3s.active ]] || {
-    echo "k3s owns staging, legacy deploys and shadow operations are frozen" >&2
-    exit 126
-  }
 }
 
 if [[ "${original}" =~ ^staging-k3s-(cutover|deploy|verify|rollback|fallback)$ ]]; then
@@ -115,21 +84,14 @@ if [[ "${original}" =~ ^staging-k3s-(cutover|deploy|verify|rollback|fallback)$ ]
   exit 0
 fi
 
-if [[ "${original}" =~ ^staging-shadow-(deploy|check|park)$ ]]; then
-  action="${BASH_REMATCH[1]}"
-  lock_staging
-  require_systemd
-  sudo -n "${script_dir}/k8s/shadow/shadow.py" "${action}"
-  exit 0
-fi
-
 before_staging() {
   if [[ -f /etc/sakiot/staging-shadow.lock ]]; then
     lock_staging
-    require_systemd
-    sudo -n "${script_dir}/k8s/shadow/shadow.py" before-primary </dev/null
   fi
-  require_systemd
+  [[ ! -e /etc/sakiot/staging-k3s.active ]] || {
+    echo "k3s owns staging, legacy deploys are frozen" >&2
+    exit 126
+  }
 }
 
 if [[ "${original}" =~ ^staging\ ([0-9a-f]{40})$ ]]; then

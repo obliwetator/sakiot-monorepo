@@ -13,7 +13,7 @@ Never start a second deployment manually on the host.
    Wait for **Deploy staging** and **Build image candidates** to succeed on
    the same main push. Keep that commit at the tip throughout the handoff.
    Choose a non-release commit. Freeze pushes and wait for production, preview
-   and staging work to settle. Keep the Phase 4 shadow parked.
+   and staging work to settle.
 2. Take a private, encrypted off-node backup of the host settings, systemd
    release files and state, nginx sites and links, database and staging media.
    Retain the exact workflow revision and tested restore procedure. Keep
@@ -29,10 +29,16 @@ sudo ops/update-deploy-engine.sh
 sudo ops/k8s/staging/install.sh
 ```
 
-The installer starts no workloads and changes no routes. It expects the
-[Phase 4 setup](../shadow/README.md), including the staging pool override,
-SCRAM rule, collector binding, shared lock and preview pull credentials.
-Keep the existing certificate and DNS. Extend the host Alloy CRI log allowlist
+The installer starts no workloads and changes no routes. Run the
+[preview installer](../preview/README.md#prepare-the-host-once) first: this one
+builds on its PostgreSQL include and pull credentials. It adds a SCRAM rule for
+the staging role from the pod network, an eight-connection pool for the systemd
+web server and the lock that serializes staging operations. The cutover needs a
+systemd web server that started with that pool, so let CI roll it once.
+Keep the existing certificate and DNS. In the host observability stack, publish
+the collector's OTLP gRPC port on the private bridge gateway only
+(`172.18.0.1:4317:4317`) next to its loopback bindings. Redeploy staging if the
+collector's container address changes. Extend the host Alloy CRI log allowlist
 to web, bot and frontend containers in `sakiot-staging`. Check Loki by pod
 with `{job="k3s",namespace="sakiot-staging"}`. Keep credentials, command
 output containing environment settings, and private recordings out of CI.
@@ -45,8 +51,7 @@ output containing environment settings, and private recordings out of CI.
 2. Run **cutover**. The helper checks the legacy SHA, database ledger,
    incumbent and nginx link. It copies the legacy hashed assets into the
    staging volume, saves fallback identities and locks out legacy staging
-   and shadow operations. It warms one replacement bot and verifies gRPC
-   readiness, the running image and the eligible database row. It then
+   deploys. It warms one replacement bot and verifies gRPC readiness, the running image and the eligible database row. It then
    disables and drains the legacy bot, starts a standby web with simulation
    off, switches just the staging site, verifies origin TLS, stops the old
    web and enables the simulator on the replacement. If interrupted, keep

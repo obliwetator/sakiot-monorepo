@@ -271,8 +271,6 @@ class Slot(WebStack):
             raise ValueError("invalid preview operation")
         if not state and exists:
             raise RuntimeError("missing local state, inspect orphaned namespace")
-        if Path("/etc/nginx/sites-enabled", self.host).exists():
-            raise RuntimeError("legacy preview still owns this hostname")
         if action == "rollback":
             if not state or not state.get("previous") or state.get("pending"):
                 raise RuntimeError("no clean rollback target")

@@ -106,7 +106,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let cfg = Config::from_env()?;
     #[cfg(feature = "loadtest")]
     // Only one simulator may own fixture guilds on a shared database.
-    // The staging shadow still needs dev login and ordinary media workers.
+    // The standby web server of a staging cutover runs without it, and still
+    // needs dev login and the ordinary media workers.
     let loadtest_state = if web_server::config::loadtest_enabled()? {
         Some(web_server::loadtest::init(&cfg)?)
     } else {

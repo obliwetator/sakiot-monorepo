@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 from unittest.mock import patch
-import runpy
 import secrets
 import subprocess
 import sys
@@ -14,12 +13,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "k8s/staging"))
 import staging as st
 from staging import manifest, preview, r
 
-# Share pinned images and random disposable container names with Phase 4.
-lab = runpy.run_path(str(Path(__file__).with_name("rehearse-k3s-shadow.py")))
-NODE, EDGE, NAME, DB, PROXY = (lab[k] for k in ("NODE", "EDGE", "NAME", "DB", "PROXY"))
-docker, address, wait_ready = (lab[k] for k in ("docker", "address", "wait_ready"))
+NODE = "rancher/k3s@sha256:80bfd663457d6bab8f12c97a6023bd681ceca2a3e9de8279e995665a33a2b956"
+EDGE = "nginx@sha256:1881968aff6f7cdcc4b888c00a11f4ce241ad7ec957e0cb4a9e19e93a3ff87ea"
+NAME = "sakiot-staging-" + secrets.token_hex(5)
+DB, PROXY = NAME + "-db", NAME + "-edge"
+PSQL = ["psql", "-U", "postgres", "-XAtq", "-v", "ON_ERROR_STOP=1"]
 run = preview.run
 TLS = "/etc/letsencrypt/live/" + st.HOST
+
+
+def docker(*args, data=None):
+    return run(["docker", *map(str, args)], data)
+
+
+def address(name):
+    return docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
+
+
+def wait_ready(*args):
+    for _ in range(80):
+        if subprocess.run(["docker", "exec", *args], capture_output=True).returncode == 0:
+            return
+        time.sleep(1)
+    raise RuntimeError("readiness timeout: " + args[0])
 
 
 def local(args, data=None, sensitive=False):
@@ -107,7 +123,7 @@ def database_drill(stack, release, configs):
         createdb -U postgres -O sakiot_staging restored
         pg_restore -U postgres --exit-on-error -d restored /tmp/trial.dump
     """)
-    rows = docker("exec", DB, *lab["PSQL"], "-d", "restored", "-c",
+    rows = docker("exec", DB, *PSQL, "-d", "restored", "-c",
                   "SELECT lpad(version::text,14,'0'),encode(checksum,'hex') FROM _sqlx_migrations WHERE success")
     assert dict(row.split("|") for row in rows.splitlines()) == release["migrations"]
     print("Failed SQLx Job, explicit retry and restore of the full ledger passed")
@@ -117,7 +133,7 @@ def long_call(stack, media, release):
     owner = stack.current("bot")["metadata"]["name"]
     hold = media / ("hold-" + owner)
     hold.touch()
-    docker("exec", "-i", DB, *lab["PSQL"], "-d", "sakiot_staging", data=f"""
+    docker("exec", "-i", DB, *PSQL, "-d", "sakiot_staging", data=f"""
         INSERT INTO voice_session_leases (guild_id, channel_id, owner_instance_id, state)
         SELECT 42, 10, instance_id, 'active' FROM bot_instances
         WHERE pod_name='{owner}' AND accepting_work;
@@ -193,7 +209,7 @@ def rollback_after_upgrade(stack, release, tmp):
                                          revisions=dict(release["revisions"], bot="7"*40)))
         changed = {e["name"] for e in stack.current("bot")["spec"]["containers"][0]["env"]}
         assert changed - env == {"NEW_SETTING"}
-        docker("exec", "-i", DB, *lab["PSQL"], "-d", "sakiot_staging", data="""
+        docker("exec", "-i", DB, *PSQL, "-d", "sakiot_staging", data="""
             INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
             VALUES (20991231000000, 'later', true, '\\xabababababababababababababababababababababababababababababababababababababababababababababababab', 1);
         """)
@@ -247,6 +263,11 @@ def exercise(tmp, release):
     for file, content in (("slots", "1"), ("other-pools", "62"), ("docker.json",
                            json.dumps({"auths": {"ghcr.io": {"auth": "eDp5"}}}))):
         (tmp / file).write_text(content)
+    # The settings check compares these with the examples they come from.
+    st.SETTINGS = tmp
+    for environment in ("staging", "production"):
+        name = environment + ".env"
+        (tmp / name).write_text((st.HERE.parents[1] / (name + ".example")).read_text())
     (tmp / "config-key").write_bytes(secrets.token_bytes(32))
     media = tmp / "media"
     media.mkdir()
@@ -267,7 +288,14 @@ def exercise(tmp, release):
     docker("exec", NAME, "chown", "10001:10001", st.BUNDLES)
     docker("exec", NAME, "sed", "-i", "s/172.18.0.1/" + preview.GATEWAY + "/", "/k8s/preview/base/isolation.yaml")
     wait_ready(DB, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q")
-    docker("exec", "-i", DB, *lab["PSQL"], "-d", "postgres", data="""
+    # The installers' access rules, the staging one twice to prove it reruns.
+    # Docker NAT rewrites the pod source IP to the disposable node IP.
+    rules = (preview.HERE / "install-hba.sh").read_text() + (st.HERE / "install-hba.sh").read_text() * 2
+    docker("exec", "-i", DB, "sh", "-es", data=(
+        'umask 077\nconf=/tmp\n'
+        'pg() { psql -U postgres -XqAt -d postgres -v ON_ERROR_STOP=1 -c "$1"; }\n'
+        + rules.replace("10.42.0.0/16", address(NAME) + "/32")))
+    docker("exec", "-i", DB, *PSQL, "-d", "postgres", data="""
         CREATE ROLE sakiot_staging LOGIN PASSWORD 'local';
         CREATE DATABASE sakiot_staging OWNER sakiot_staging;
     """)
@@ -310,7 +338,7 @@ def exercise(tmp, release):
     held = []
     for i in range(3):
         owner = stack.current("bot")["metadata"]["name"]
-        docker("exec", "-i", DB, *lab["PSQL"], "-d", "sakiot_staging", data=f"""
+        docker("exec", "-i", DB, *PSQL, "-d", "sakiot_staging", data=f"""
             INSERT INTO voice_session_leases (guild_id, channel_id, owner_instance_id, state)
             SELECT {i+1}, 10, instance_id, 'active' FROM bot_instances
             WHERE pod_name='{owner}' AND accepting_work;

@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import release
 import staging as st
-from staging import preview, shadow, RUN
+from staging import preview, RUN
 from preview import admission
 
 NS = admission.PROD
@@ -71,12 +71,12 @@ def settings(env):
     database = f"postgres://sakiot:{url.password}@{preview.GATEWAY}/sakiot_rouvas"
     shared = dict(DATABASE_URL=database, SAKIOT_MEDIA_ARCHIVE_ENABLED=env["SAKIOT_MEDIA_ARCHIVE_ENABLED"],
                   FBI_AGENT_REGISTRY_SECRET=env["FBI_AGENT_REGISTRY_SECRET"], CORS_ALLOWED_ORIGIN=origin)
-    if shadow.archive_enabled(env):
-        shared.update({k: env[k] for k in shadow.ARCHIVE})
+    if st.archive_enabled(env):
+        shared.update({k: env[k] for k in st.ARCHIVE})
     web = dict(shared)
     web.update({k: env[k] for k in ("DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_REDIRECT_URI",
                                      "JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET")})
-    web.update({k: env[k] for k in (*shadow.OPTIONAL, "OAUTH_ALLOWED_OPENER_ORIGINS",
+    web.update({k: env[k] for k in (*st.OPTIONAL, "OAUTH_ALLOWED_OPENER_ORIGINS",
                                      "OAUTH_ALLOWED_OPENER_HOST_SUFFIXES") if env.get(k)})
     bot = dict(shared)
     for key in ("DISCORD_TOKEN", "APPLICATION_ID"):
@@ -405,7 +405,7 @@ def operate(stack, action, request):
         if pending and st.digest(pending) != key:
             raise RuntimeError("finish the pending release first")
         stack.verify_all(st.live(item))
-        if shadow.archive_enabled(configuration()):
+        if st.archive_enabled(configuration()):
             pod = stack.current("web")["metadata"]["name"]
             output = RUN(["kubectl", "-n", NS, "exec", pod, "-c", "web", "--",
                           "/usr/local/bin/web_server", "media", "probe"], sensitive=True)

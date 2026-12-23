@@ -263,7 +263,6 @@ mod tests {
         let examples = [
             ("production", include_str!("../../production.env.example")),
             ("staging", include_str!("../../staging.env.example")),
-            ("preview", include_str!("../../preview.env.example")),
         ];
         for (name, example) in examples {
             for (number, line) in example.lines().enumerate() {

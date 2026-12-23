@@ -22,7 +22,7 @@ def catalog():
         for n, name in enumerate(st.manifest.COMPONENTS):
             variant = st.manifest.catalog.variant(name, env)
             digit = n + (4 if variant.endswith("-production") else 0)
-            components[name] = dict(repository=st.shadow.REGISTRY+name, variant=variant,
+            components[name] = dict(repository=st.manifest.REGISTRY+"/sakiot-"+name, variant=variant,
                                     revision="b"*40, digest="sha256:"+str(digit)*64)
         envs[env] = dict(revision=SHA, version="1.2.3", schema_head="00000000000000_base.sql",
                          migrations={"00000000000000_base.sql": "a"*96}, components=components)

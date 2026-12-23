@@ -3,6 +3,7 @@
 import base64
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -12,16 +13,19 @@ import secrets
 import shutil
 import sys
 import time
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / "shadow"))
+sys.path.insert(0, str(HERE.parent / "preview"))
 import manifest
-import shadow
-from shadow import MEDIA, DEPLOY, preview, r
+import preview
+import resources as r
 
 NS = "sakiot-staging"
 HOST = "staging.patrykstyla.com"
+MEDIA = Path("/var/lib/sakiot-staging/data")
+DEPLOY = MEDIA.parent / "deploy"
 STATE = Path("/var/lib/sakiot-k3s-staging")
 BUNDLES = Path("/var/lib/sakiot-staging-bundles")
 MARKER = Path("/etc/sakiot/staging-k3s.active")
@@ -34,6 +38,11 @@ APPS = ("frontend", "web", "bot")
 # Additive migrations reviewed against older releases, by version and SHA-384.
 EXPANSIONS = HERE.parent / "production/expansions.json"
 SETTINGS = Path("/etc/sakiot")
+ARCHIVE = tuple("SAKIOT_MEDIA_S3_" + key for key in
+                ("ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"))
+OPTIONAL = ("SAKIOT_MEDIA_LOCAL_RETENTION_DAYS", "SAKIOT_MEDIA_LOCAL_CACHE_MAX_BYTES",
+            "SAKIOT_MEDIA_LOCAL_PRUNE_ENABLED", "SAKIOT_RECORDING_PERMANENT_DELETE_ENABLED",
+            "SAKIOT_SERVER_TIMING_HEADER")
 # Settings no pod gets: the backup scripts read the first group, and the
 # systemd fallback's deploy engine the second.
 HOST_ONLY = frozenset("""
@@ -183,8 +192,31 @@ def warn_next_release():
               "Releasing this commit fails until it is set.", file=sys.stderr)
 
 
+def archive_enabled(env):
+    return env["SAKIOT_MEDIA_ARCHIVE_ENABLED"].strip().lower() in ("1", "true", "yes", "on")
+
+
+def web_settings(env):
+    url = urlsplit(env["DATABASE_URL"])
+    if (url.scheme not in ("postgres", "postgresql") or url.username != "sakiot_staging"
+            or not url.password or url.hostname not in ("localhost", "127.0.0.1", "::1")
+            or url.port not in (None, 5432) or url.path != "/sakiot_staging" or url.query or url.fragment
+            or env.get("SAKIOT_DATA_DIR") != str(MEDIA) or env.get("PORT") != "8901"
+            or env.get("DB_MAX_CONNECTIONS") != "8"):
+        raise RuntimeError("unexpected staging database, media, port or pool settings")
+    required = ["DEV_ACCOUNT_ID", "DEV_LOGIN_SECRET", "JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET",
+                "SAKIOT_MEDIA_ARCHIVE_ENABLED"]
+    if archive_enabled(env):
+        required.extend(ARCHIVE)
+    if not all(env.get(k) for k in required):
+        raise RuntimeError("missing staging web settings")
+    values = {key: env[key] for key in [*required, *OPTIONAL] if key in env}
+    values["DATABASE_URL"] = f"postgres://sakiot_staging:{url.password}@{preview.GATEWAY}/sakiot_staging"
+    return values
+
+
 def split_settings(env):
-    web = shadow.settings(env, preview.GATEWAY)
+    web = web_settings(env)
     for key in ("DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "FBI_AGENT_REGISTRY_SECRET",
                 "DISCORD_REDIRECT_URI", "CORS_ALLOWED_ORIGIN"):
         web[key] = env[key]
@@ -200,8 +232,8 @@ def split_settings(env):
     # rollback floor passes them.
     bot.update(DISCORD_TOKEN_RELEASE=bot["DISCORD_TOKEN"], APPLICATION_ID_RELEASE=bot["APPLICATION_ID"])
     bot.update(DATABASE_URL=web["DATABASE_URL"], SAKIOT_MEDIA_ARCHIVE_ENABLED=web["SAKIOT_MEDIA_ARCHIVE_ENABLED"])
-    if shadow.archive_enabled(web):
-        bot.update({k: web[k] for k in shadow.ARCHIVE})
+    if archive_enabled(web):
+        bot.update({k: web[k] for k in ARCHIVE})
     if not all(bot.values()) or not all(web.values()):
         raise ValueError("missing staging credentials")
     return {"web": web, "bot": bot, "migrate": {"DATABASE_URL": web["DATABASE_URL"]}}
@@ -259,10 +291,22 @@ def wait_for(check, message, seconds=150):
         time.sleep(3)
 
 
+def collector_address():
+    info = preview.run(["docker", "inspect", "-f",
+                        '{{json (index .NetworkSettings.Ports "4317/tcp")}}'
+                        '{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}', "otel-collector"])
+    bindings, value = info.split()
+    if {"HostIp": preview.GATEWAY, "HostPort": "4317"} not in (json.loads(bindings) or []):
+        raise RuntimeError("publish OTLP gRPC on the private Docker gateway before deploying")
+    if ipaddress.ip_address(value) not in ipaddress.ip_network("172.18.0.0/16"):
+        raise RuntimeError("unexpected collector network")
+    return value
+
+
 def collector(action):
     # Monitoring must never block a rollback. The installed policy stays.
     try:
-        return shadow.collector_address()
+        return collector_address()
     except (RuntimeError, ValueError):
         if action != "rollback":
             raise
@@ -271,17 +315,20 @@ def collector(action):
 
 
 def volume(name, node):
-    pv = shadow.volume(node)
-    pv["metadata"] = dict(name="sakiot-primary-staging-" + name, labels={LABEL: "yes"})
-    pv["spec"]["claimRef"] = dict(namespace=NS, name=name)
-    if name == "bundles":
-        pv["spec"].update(local=dict(path=str(BUNDLES)), capacity=dict(storage="1Gi"))
-    return pv
+    media = name == "media"
+    return dict(apiVersion="v1", kind="PersistentVolume",
+                metadata=dict(name="sakiot-primary-staging-" + name, labels={LABEL: "yes"}),
+                spec=dict(capacity=dict(storage="4Gi" if media else "1Gi"), accessModes=["ReadWriteOnce"],
+                          storageClassName="", persistentVolumeReclaimPolicy="Retain",
+                          claimRef=dict(namespace=NS, name=name), local=dict(path=str(MEDIA if media else BUNDLES)),
+                          nodeAffinity=dict(required=dict(nodeSelectorTerms=[dict(matchExpressions=[
+                              dict(key="kubernetes.io/hostname", operator="In", values=[node])])]))))
 
 
-class Staging(shadow.Shadow):
+class Staging(preview.WebStack):
     ns = NS
     host = HOST
+    surge = False
     environment = "staging"
     directory = HERE
     label = LABEL
@@ -303,11 +350,20 @@ class Staging(shadow.Shadow):
     def image(self, release, name):
         if name not in manifest.COMPONENTS:
             raise ValueError("invalid staging component")
-        return shadow.REGISTRY + name + "@" + release["images"][name]
+        return manifest.REGISTRY + "/sakiot-" + name + "@" + release["images"][name]
 
     def job(self, action, release, attempt):
+        if action in ("stage", "commit"):
+            obj = r.job(action, release, attempt)
+            spec = obj["spec"]["template"]["spec"]
+            spec.pop("priorityClassName")
+            # Keep replaced assets for 30 days.
+            spec["containers"][0]["command"].append("30")
+            if action == "stage":
+                spec["initContainers"][0]["image"] = self.image(release, "frontend")
+            return obj
         if action != "migrate":
-            return super().job(action, release, attempt)
+            raise ValueError("unknown staging job")
         main = r.container("sqlx", self.image(release, "migrate"),
                            envFrom=[dict(secretRef=dict(name=release["config"]["migrate"]))],
                            command=["/usr/local/bin/sqlx", "migrate", "run", "--source", "/migrations"])
@@ -319,14 +375,25 @@ class Staging(shadow.Shadow):
                               ttlSecondsAfterFinished=86400))
 
     def deployment(self, name, release):
-        if name == "frontend":
-            return super().deployment(name, release)
-        if name == "web":
-            obj = super().deployment(name, release)
-            c = obj["spec"]["template"]["spec"]["containers"][0]
+        if name in ("frontend", "web"):
+            obj = r.deployment(name, release, "unused")
+            pod = obj["spec"]["template"]["spec"]
+            pod.pop("priorityClassName")
+            c = pod["containers"][0]
+            c["image"] = self.image(release, name)
+            if name == "frontend":
+                return obj
+            # A local PV with fsGroup can trigger recursive permission changes.
+            pod["securityContext"].pop("fsGroup")
+            pod["securityContext"].update(runAsUser=self.uid, runAsGroup=self.gid)
+            c["resources"] = dict(requests=dict(cpu="150m", memory="384Mi"),
+                                  limits=dict(cpu="1", memory="1024Mi"))
             c["ports"][0]["containerPort"] = 8901
             for probe in ("readinessProbe", "livenessProbe"):
                 c[probe]["httpGet"]["port"] = 8901
+            c["volumeMounts"] = [v for v in c["volumeMounts"] if v["name"] != "media"]
+            r.mount(c, "media", str(MEDIA))
+            c["command"] = ["sh", "-ec", "umask 0007; exec /usr/local/bin/web_server"]
             if not self.rolling:
                 obj["spec"]["strategy"] = dict(type="Recreate", rollingUpdate=None)
             env = dict(PORT="8901", HOST="0.0.0.0", DB_MAX_CONNECTIONS="8",
@@ -349,12 +416,12 @@ class Staging(shadow.Shadow):
                                  minReadySeconds=10, selector=dict(matchLabels=dict(app=name)),
                                  strategy=dict(type="RollingUpdate", rollingUpdate=dict(maxSurge=1, maxUnavailable=0)),
                                  template=pod))
-            c["workingDir"] = str(MEDIA)
             c["command"] = ["sh", "-ec", "umask 0007; exec /usr/local/bin/fbi_agent"]
             env = dict(BOT_RUNTIME="k3s", IMAGE_REVISION=release["revisions"]["bot"],
                        GRPC_ADDR="0.0.0.0:50051", DRAIN_TIMEOUT_SECONDS="84600")
         else:
             raise ValueError("unknown deployment")
+        c["workingDir"] = str(MEDIA)
         env.update(RELEASE_ID=release["revisions"][name], SAKIOT_DATA_DIR=str(MEDIA),
                    OTEL_RESOURCE_ATTRIBUTES="deployment.environment=staging",
                    OTEL_EXPORTER_OTLP_ENDPOINT=f"http://{preview.GATEWAY}:4317")
@@ -408,15 +475,22 @@ class Staging(shadow.Shadow):
             if bound != "sakiot-primary-" + self.environment + "-" + name:
                 raise RuntimeError("unexpected primary PVC")
         if self.collector:
-            policy = self.collector_policy()
-            policy["spec"]["podSelector"] = dict(matchExpressions=[dict(key="app", operator="In", values=["web", "bot"])])
-            self.kube("apply", obj=policy)
+            self.kube("apply", obj=self.collector_policy())
         self.kube("apply", obj=dict(apiVersion="v1", kind="ConfigMap", metadata=dict(name="publisher"),
                                     data={"assets.py": (preview.HERE / "assets.py").read_text()}))
         auth = json.loads((preview.CONFIG / "docker.json").read_text())["auths"]["ghcr.io"]["auth"]
         self.kube("apply", "--server-side", obj=dict(apiVersion="v1", kind="Secret", metadata=dict(name="ghcr"),
                   type="kubernetes.io/dockerconfigjson", data={".dockerconfigjson": base64.b64encode(
                       json.dumps({"auths": {"ghcr.io": {"auth": auth}}}).encode()).decode()}))
+
+    def collector_policy(self):
+        # Docker DNAT rewrites the private published address to the collector.
+        # Allow exactly those two destinations regardless of policy hook order.
+        peers = [{"ipBlock": {"cidr": ip + "/32"}} for ip in (preview.GATEWAY, self.collector)]
+        apps = dict(matchExpressions=[dict(key="app", operator="In", values=["web", "bot"])])
+        return dict(apiVersion="networking.k8s.io/v1", kind="NetworkPolicy", metadata=dict(name="collector"),
+                    spec=dict(podSelector=apps, policyTypes=["Egress"],
+                              egress=[{"to": peers, "ports": [{"protocol": "TCP", "port": 4317}]}]))
 
     def configs(self, values):
         # Reference immutable, component-scoped credentials. A keyed digest
@@ -465,7 +539,6 @@ class Staging(shadow.Shadow):
                 or pod["spec"]["containers"][0]["image"] != self.image(release, "bot")
                 or meta["annotations"]["sakiot.io/config"] != release["config"]["bot"]):
             return False
-        import ipaddress
         address = ipaddress.IPv4Address(pod["status"]["podIP"])
         uid, name = meta["uid"], meta["name"]
         rev = release["revisions"]["bot"]
@@ -528,7 +601,7 @@ class Staging(shadow.Shadow):
     def evidence(self, release):
         self.metrics(release)
         web = self.current("web")["metadata"]["name"]
-        if shadow.archive_enabled(configuration()):
+        if archive_enabled(configuration()):
             result = RUN(["kubectl", "-n", NS, "exec", web, "-c", "web", "--",
                           "/usr/local/bin/web_server", "media", "probe"], sensitive=True)
             if result != "archive HEAD and Ogg range verified":
@@ -641,13 +714,29 @@ def legacy_revision(unit):
     return unit.split("@")[1].removesuffix(".service")
 
 
+def legacy_process():
+    # The running unit must own the media directory and use the small pool that
+    # the connection budget counts on.
+    account = pwd.getpwnam("sakiot-staging")
+    uid, gid = account.pw_uid, account.pw_gid
+    info = MEDIA.stat()
+    if (not uid or not gid or MEDIA.resolve() != MEDIA or (info.st_uid, info.st_gid) != (uid, gid)
+            or not (MEDIA / "voice_recordings").is_dir() or not any((MEDIA / "voice_recordings").iterdir())
+            or shutil.disk_usage(MEDIA).free < 10 * 1024**3):
+        raise RuntimeError("unexpected or empty staging media path, ownership or disk space")
+    pid = RUN(["systemctl", "show", "-p", "MainPID", "--value", WEB])
+    proc = Path("/proc") / pid
+    if not pid.isdecimal() or pid == "0" or proc.stat().st_uid != uid or (proc / "cwd").resolve() != MEDIA:
+        raise RuntimeError("staging web process unavailable")
+    web_settings(dict(line.split("=", 1) for line in (proc / "environ").read_text().split("\0") if "=" in line))
+
+
 def initial_state(release):
     quiet()
     if (not SITE.is_symlink() or SITE.readlink() != LEGACY
-            or (shadow.STATE / "active").exists()
             or (DEPLOY / "current.sha").read_text().strip() != release["sha"]
             or ledger() != release["migrations"]):
-        raise RuntimeError("park shadow and match the verified systemd release and ledger first")
+        raise RuntimeError("match the verified systemd release and ledger first")
     unit = legacy_unit()
     grpc = (DEPLOY / "current-bot.grpc").read_text().strip()
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", grpc):
@@ -659,7 +748,7 @@ def initial_state(release):
              AND b.heartbeat_at>now()-interval '30 seconds') FROM eligible_bot_instances e
              JOIN bot_instances b USING(instance_id)""") != "t":
         raise RuntimeError("expected one healthy staging incumbent")
-    shadow.primary()
+    legacy_process()
     frontend = json.loads(RUN(["curl", "-fsS", "--max-time", "8", "--resolve", HOST + ":443:127.0.0.1",
                                "https://" + HOST + "/version.json"]))["commitSha"]
     if not re.fullmatch("[0-9a-f]{40}", frontend):
@@ -738,9 +827,6 @@ def operate(stack, action, release=None):
     if first:
         info = initial_state(release)
         admit(2)
-        standby = shadow.Shadow()
-        if standby.owned() and standby.kube("get", "pods", "-l", "app in (web,frontend)", "-o", "name"):
-            raise RuntimeError("park the staging shadow first")
         if stack.owned() and (any(stack.pods(name) for name in ("bot", "web", "frontend"))
                 or any(not preview.job_result(job) for job in json.loads(stack.kube("get", "jobs", "-o", "json"))["items"])):
             raise RuntimeError("staging workloads already running")

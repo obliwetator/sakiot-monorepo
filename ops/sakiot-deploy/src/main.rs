@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use sakiot_deploy::admin_api::TonicAdmin;
 use sakiot_deploy::clock::{self, SystemClock};
-use sakiot_deploy::config::{Config, Request, UsageError};
+use sakiot_deploy::config::{Config, Request, Target, UsageError};
 use sakiot_deploy::deploy::{self, Deps};
 use sakiot_deploy::runner::RealRunner;
 use sakiot_deploy::web_api::ReqwestWebApi;
@@ -19,51 +19,15 @@ fn main() {
 
     // Local-only read-only snapshot; not part of the deploy request grammar.
     if args.first().map(String::as_str) == Some("status") {
-        let (target, slot) = match args.get(1).map(String::as_str) {
-            Some("production") if args.len() == 2 => {
-                (sakiot_deploy::config::Target::Production, None)
-            }
-            Some("staging") if args.len() == 2 => (sakiot_deploy::config::Target::Staging, None),
-            Some("preview") if args.len() == 2 => (sakiot_deploy::config::Target::Preview, None),
-            Some("preview") if args.len() == 3 => {
-                let slot = args[2].clone();
-                if !sakiot_deploy::config::is_valid_slot(&slot) {
-                    eprintln!("usage: sakiot-deploy status {{production|staging|preview [slot]}}");
-                    std::process::exit(2);
-                }
-                (sakiot_deploy::config::Target::Preview, Some(slot))
-            }
+        let target = match args.get(1).map(String::as_str) {
+            Some("production") if args.len() == 2 => Target::Production,
+            Some("staging") if args.len() == 2 => Target::Staging,
             _ => {
-                eprintln!("usage: sakiot-deploy status {{production|staging|preview [slot]}}");
+                eprintln!("usage: sakiot-deploy status {{production|staging}}");
                 std::process::exit(2);
             }
         };
-        if let Err(error) = status(target, slot.as_deref()) {
-            eprintln!("error: {error:#}");
-            std::process::exit(1);
-        }
-        return;
-    }
-
-    // Not a deploy: stores a preview build CI made, for `preview-ci` to deploy.
-    if args.first().map(String::as_str) == Some("preview-upload") {
-        let [_, slot, sha, digest] = args.as_slice() else {
-            eprintln!("usage: sakiot-deploy preview-upload <slot> <sha> <sha256>");
-            std::process::exit(2);
-        };
-        if !sakiot_deploy::config::is_valid_slot(slot) {
-            eprintln!("error: invalid preview slot name");
-            std::process::exit(2);
-        }
-        let result =
-            Config::load(sakiot_deploy::config::Target::Preview, Some(slot)).and_then(|config| {
-                sakiot_deploy::preview_upload::Uploads::of(&config).receive(
-                    sha,
-                    digest,
-                    std::io::stdin().lock(),
-                )
-            });
-        if let Err(error) = result {
+        if let Err(error) = status(target) {
             eprintln!("error: {error:#}");
             std::process::exit(1);
         }
@@ -84,8 +48,8 @@ fn main() {
     }
 }
 
-fn status(target: sakiot_deploy::config::Target, slot: Option<&str>) -> Result<()> {
-    let config = Config::load(target, slot)?;
+fn status(target: Target) -> Result<()> {
+    let config = Config::load(target)?;
     let admin = TonicAdmin::new(&config.registry_secret)?;
     sakiot_deploy::status::run(target, &config, &admin)
 }
@@ -105,7 +69,7 @@ fn engine_src_tree() -> Option<String> {
 }
 
 fn run(request: Request) -> Result<()> {
-    let config = Config::load(request.target, request.slot.as_deref())?;
+    let config = Config::load(request.target)?;
     let runner = RealRunner;
     let admin = TonicAdmin::new(&config.registry_secret)?;
     let web = ReqwestWebApi::new()?;
