@@ -1,12 +1,17 @@
-use super::{insert_test_instance, test_runtime};
+use super::{connected_pod, insert_test_instance};
 use crate::database::{
     DbError, logical_recordings, opt_outs,
     recordings::{self, RecordingHandle, RecordingOwner},
-    runtime::mark_instance_stopped,
+    runtime::{
+        VoiceLeaseClaim, active_lease_owner, claim_voice_session, heartbeat, mark_instance_stopped,
+        stop_crashed_predecessors,
+    },
 };
 use crate::events::ogg_opus_writer::OggOpusWriter;
+use crate::runtime::{RuntimeConfig, RuntimeState};
+use serenity::model::id::{ChannelId, GuildId};
 use sqlx::PgPool;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const START: i64 = 1_798_000_000_000;
@@ -71,7 +76,7 @@ async fn three_tracks_resume_with_exact_gaps_and_original_ids(pool: PgPool) -> T
     for user in 1..=3 {
         tracks.push((user, before(&pool, root.path(), user).await?));
     }
-    let cleanup = mark_instance_stopped(&pool, &test_runtime("before".into())).await?;
+    let cleanup = mark_instance_stopped(&pool, "before").await?;
     assert_eq!(cleanup.recordings_closed, 3);
     insert_test_instance(&pool, "after").await?;
     for ((user, id), gap) in tracks.into_iter().zip([62_512, 63_000, 64_879]) {
@@ -189,6 +194,75 @@ async fn a_crashed_service_records_again_at_once(pool: PgPool) -> TestResult {
     Ok(())
 }
 
+/// A process of the pod `pod`, connected and healthy.
+fn pod_process(pod: &str, instance_id: &str) -> Arc<RuntimeState> {
+    let healthy = connected_pod(pod);
+    let state = RuntimeState::new(RuntimeConfig {
+        instance_id: instance_id.into(),
+        ..healthy.config().clone()
+    });
+    *state.admission() = std::mem::take(&mut *healthy.admission());
+    state
+}
+
+/// Kubernetes restarts a crashed container in the same pod, under a new
+/// instance id. The crashed process is certainly gone, so its call and its
+/// recording continue at once. Another pod's bot may be alive and keeps its own.
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn a_restart_in_the_same_pod_takes_its_call_over_at_once(pool: PgPool) -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (ours, theirs, channel) = (GuildId::new(1), GuildId::new(5), ChannelId::new(2));
+    let draining = pod_process("bot-old", "draining");
+    heartbeat(&pool, &draining, true, &[]).await?;
+    assert_eq!(
+        claim_voice_session(&pool, &draining, theirs, channel).await?,
+        VoiceLeaseClaim::Claimed
+    );
+    draining.start_drain(true);
+    heartbeat(&pool, &draining, true, &[5]).await?;
+
+    let crashed = pod_process("bot-new", "before");
+    heartbeat(&pool, &crashed, true, &[]).await?;
+    assert_eq!(
+        claim_voice_session(&pool, &crashed, ours, channel).await?,
+        VoiceLeaseClaim::Claimed
+    );
+    let session = before(&pool, root.path(), 1).await?;
+
+    let restarted = pod_process("bot-new", "after");
+    assert_eq!(stop_crashed_predecessors(&pool, &restarted).await?, 1);
+    heartbeat(&pool, &restarted, true, &[]).await?;
+    assert!(restarted.admits_work());
+    assert_eq!(
+        claim_voice_session(&pool, &restarted, ours, channel).await?,
+        VoiceLeaseClaim::Claimed
+    );
+    let resumed = open(
+        &pool,
+        root.path(),
+        1,
+        2,
+        END + 4_000,
+        owner("after", Some(1)),
+    )
+    .await?;
+    assert_eq!(resumed.recording_session_id, session);
+    assert_eq!(resumed.segment_index, 1);
+    let gaps: Vec<f64> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM ended_at - started_at)::float8 FROM recording_gaps",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(gaps, [4.0]);
+
+    assert_eq!(
+        active_lease_owner(&pool, theirs).await?.as_deref(),
+        Some("draining")
+    );
+    assert_eq!(stop_crashed_predecessors(&pool, &restarted).await?, 0);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../sakiot-db/migrations")]
 async fn never_join_unrelated_or_removed_recordings(pool: PgPool) -> TestResult {
     let root = tempfile::tempdir()?;
@@ -196,7 +270,7 @@ async fn never_join_unrelated_or_removed_recordings(pool: PgPool) -> TestResult 
     for user in 1..=8 {
         before(&pool, root.path(), user).await?;
     }
-    mark_instance_stopped(&pool, &test_runtime("before".into())).await?;
+    mark_instance_stopped(&pool, "before").await?;
     insert_test_instance(&pool, "after").await?;
     sqlx::query("UPDATE recording_sessions SET deletion_requested_at=now() WHERE user_id=5")
         .execute(&pool)
@@ -266,7 +340,7 @@ async fn failed_retry_and_second_restart_keep_one_gap_per_outage(pool: PgPool) -
     let root = tempfile::tempdir()?;
     insert_test_instance(&pool, "before").await?;
     let session = before(&pool, root.path(), 1).await?;
-    mark_instance_stopped(&pool, &test_runtime("before".into())).await?;
+    mark_instance_stopped(&pool, "before").await?;
     insert_test_instance(&pool, "after").await?;
     let writer = owner("after", Some(1));
     // Reject the new fragment after gap insertion. Nothing may be published
@@ -286,7 +360,7 @@ async fn failed_retry_and_second_restart_keep_one_gap_per_outage(pool: PgPool) -
     let mut bytes = Vec::new();
     OggOpusWriter::new(&mut bytes, 42, 0)?.write_silence(25)?;
     std::fs::write(format!("{}.ogg", next.path), bytes)?;
-    mark_instance_stopped(&pool, &test_runtime("after".into())).await?;
+    mark_instance_stopped(&pool, "after").await?;
     // A systemd release can reuse its instance ID on reboot.
     insert_test_instance(&pool, "after").await?;
     let last = open(

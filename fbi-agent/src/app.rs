@@ -72,6 +72,10 @@ pub(crate) async fn run() -> AppResult<()> {
         )
         .await?;
     }
+    let crashed = crate::database::runtime::stop_crashed_predecessors(&pool, &runtime).await?;
+    if crashed > 0 {
+        warn!(crashed, "took over from a bot that crashed in this pod");
+    }
     deployment::upsert_instance(&pool, &runtime).await?;
     info!(
         instance_id = %runtime.config().instance_id,

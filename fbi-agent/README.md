@@ -60,6 +60,9 @@ release is enabled on boot.
   `voice_recordings/` mounted and writable, and `FBI_AGENT_REGISTRY_SECRET`. Set `GRPC_ADDR` to
   the pod IP or the matching wildcard with a fixed port. The bot advertises
   the pod IP. Every process gets a new ID combining pod UID and a random UUID.
+  A process that starts in a pod first stops the pod's crashed ones, so it can
+  take over their calls at once. A bot in another pod still has to wait for
+  their leases to expire.
 - Readiness requires a connected Discord Gateway, initialized guild cache,
   bound gRPC server, writable recording storage and a committed heartbeat.
   An eligible incumbent adds 120 continuous healthy seconds for a new pod.

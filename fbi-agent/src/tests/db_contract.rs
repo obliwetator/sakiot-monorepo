@@ -2245,7 +2245,7 @@ async fn three_draining_instances_keep_only_their_own_calls(
         );
         assert_eq!(bot.admits_work(), guild.get() == 4);
         assert_eq!(release_voice_session(&pool, &bot, guild).await?, 1);
-        mark_instance_stopped(&pool, &bot).await?;
+        mark_instance_stopped(&pool, &bot.config().instance_id).await?;
     }
     Ok(())
 }

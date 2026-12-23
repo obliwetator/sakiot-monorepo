@@ -68,7 +68,8 @@ pub async fn active_lease_owner(
 }
 
 pub async fn mark_instance_stopped(pool: &Pool<Postgres>, runtime: &RuntimeState) -> DbResult<()> {
-    let cleanup = database::runtime::mark_instance_stopped(pool, runtime).await?;
+    let cleanup =
+        database::runtime::mark_instance_stopped(pool, &runtime.config().instance_id).await?;
     debug!(
         leases_deleted = cleanup.leases_deleted,
         recordings_closed = cleanup.recordings_closed,

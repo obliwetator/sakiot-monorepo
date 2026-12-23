@@ -342,21 +342,47 @@ pub async fn active_lease_owner(
     .await?)
 }
 
-pub async fn mark_instance_stopped(
+/// Stops the earlier processes of this bot's own pod, which crashed without
+/// doing it themselves, and returns how many there were. Kubernetes starts a
+/// container again only once the last one has exited, so they are certainly
+/// gone: their calls need not wait two minutes for the leases to expire. The
+/// bots of other pods may be alive and are left alone.
+pub async fn stop_crashed_predecessors(
     pool: &Pool<Postgres>,
     runtime: &RuntimeState,
+) -> DbResult<usize> {
+    let Some(pod_name) = &runtime.config().pod_name else {
+        return Ok(0);
+    };
+    let crashed = sqlx::query_scalar!(
+        "SELECT instance_id FROM bot_instances
+          WHERE pod_name = $1 AND instance_id <> $2 AND state <> 'stopped'",
+        pod_name,
+        runtime.config().instance_id
+    )
+    .fetch_all(pool)
+    .await?;
+    for instance_id in &crashed {
+        mark_instance_stopped(pool, instance_id).await?;
+    }
+    Ok(crashed.len())
+}
+
+pub async fn mark_instance_stopped(
+    pool: &Pool<Postgres>,
+    instance_id: &str,
 ) -> DbResult<StoppedInstanceCleanup> {
     let leases_deleted = sqlx::query!(
         "DELETE FROM voice_session_leases
           WHERE owner_instance_id = $1",
-        runtime.config().instance_id
+        instance_id
     )
     .execute(pool)
     .await?
     .rows_affected();
     sqlx::query!(
         "DELETE FROM recorder_heartbeats WHERE owner_instance_id = $1",
-        runtime.config().instance_id
+        instance_id
     )
     .execute(pool)
     .await?;
@@ -371,7 +397,7 @@ pub async fn mark_instance_stopped(
            FROM audio_files
           WHERE recording_owner_instance_id = $1
             AND end_ts IS NULL",
-        runtime.config().instance_id
+        instance_id
     )
     .fetch_all(pool)
     .await?;
@@ -398,7 +424,7 @@ pub async fn mark_instance_stopped(
                 AND recording_owner_instance_id = $3",
             recording.id,
             end_ts,
-            runtime.config().instance_id
+            instance_id
         )
         .execute(pool)
         .await?
@@ -420,7 +446,7 @@ pub async fn mark_instance_stopped(
                 end_reason = COALESCE(end_reason, 'instance_stopped'),
                 updated_at = now()
           WHERE rs.owner_instance_id = $1 AND rs.state = 'active'",
-        runtime.config().instance_id
+        instance_id
     )
     .execute(pool)
     .await?;
@@ -429,20 +455,20 @@ pub async fn mark_instance_stopped(
         "UPDATE recording_sessions
             SET owner_instance_id = NULL, updated_at = now()
           WHERE owner_instance_id = $1 AND state = 'pending'",
-        runtime.config().instance_id
+        instance_id
     )
     .execute(pool)
     .await?;
 
     // Guilds no replacement claimed: their projections become unknown
     // rather than frozen.
-    crate::database::projections::release_all(pool, &runtime.config().instance_id).await?;
+    crate::database::projections::release_all(pool, instance_id).await?;
 
     let instances_updated = sqlx::query!(
         "UPDATE bot_instances
             SET state = 'stopped', accepting_work=NULL, activated_at=NULL, heartbeat_at = now()
           WHERE instance_id = $1",
-        runtime.config().instance_id
+        instance_id
     )
     .execute(pool)
     .await?

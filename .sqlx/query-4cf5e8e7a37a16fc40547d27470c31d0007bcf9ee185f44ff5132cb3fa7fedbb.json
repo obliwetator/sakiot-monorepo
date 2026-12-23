@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT instance_id FROM bot_instances\n          WHERE pod_name = $1 AND instance_id <> $2 AND state <> 'stopped'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "instance_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bot_instances",
+            "name": "instance_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4cf5e8e7a37a16fc40547d27470c31d0007bcf9ee185f44ff5132cb3fa7fedbb"
+}
