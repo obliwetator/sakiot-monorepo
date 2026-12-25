@@ -394,6 +394,19 @@ impl RecorderActor {
     }
 
     pub(super) async fn complete_handoff(&mut self, channel_id: ChannelId, connected_at_ms: i64) {
+        // Before the channel changes below: these recordings and their metrics
+        // belong to the old one.
+        if let Some(departure) = self.link.connected(self.channel_id, channel_id) {
+            info!(
+                guild_id = self.guild_id.get(),
+                from_channel_id = departure.from_channel_id.get(),
+                to_channel_id = channel_id.get(),
+                recordings = self.recordings.user_ssrc_pairs().len(),
+                "channel changed without a driver disconnect; closing the old channel's recordings"
+            );
+            self.pause_all_for_departure(departure, connected_at_ms)
+                .await;
+        }
         self.channel_id = channel_id;
         self.current_channel_id
             .store(channel_id.get(), Ordering::Relaxed);
@@ -401,7 +414,6 @@ impl RecorderActor {
             .metrics
             .channel_metrics(self.guild_id.get(), channel_id.get());
         self.opted_out.clear();
-        self.link.connected();
         // Re-evaluate the policy for the channel just entered before resuming
         // anything: a handoff into an excluded channel must not reopen logical
         // sessions.

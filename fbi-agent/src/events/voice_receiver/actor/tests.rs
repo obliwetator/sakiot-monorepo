@@ -597,6 +597,72 @@ async fn open_tracked_recording(
     handle
 }
 
+/// Songbird sends no disconnect when the new voice connection replaces the old
+/// one before Discord closes it. The switch itself must then close the old
+/// channel's recordings, or whoever stayed behind gets a minute of silence.
+#[sqlx::test(migrations = "../sakiot-db/migrations")]
+async fn a_switch_without_a_driver_disconnect_closes_the_old_channels_recordings(pool: PgPool) {
+    const GUILD: u64 = GUILD_BASE + 19;
+    const LEFT_BEHIND: u32 = 7;
+    const IN_NEW_CHANNEL: u32 = 8;
+    let root = tempfile::tempdir().unwrap();
+    let metrics = Arc::new(crate::BotMetrics::default());
+    let mut actor = detached_actor(GUILD, Arc::clone(&metrics), pool.clone());
+    let left_behind =
+        open_tracked_recording(&pool, &mut actor, GUILD, 45, LEFT_BEHIND, root.path()).await;
+    let switched_at = left_behind.start_time.timestamp_millis() + 5_000;
+
+    actor
+        .handle_command(RecorderCommand::BeginHandoff {
+            from_channel_id: ChannelId::new(1),
+            to_channel_id: Some(ChannelId::new(2)),
+            has_afk_channel: false,
+            pending_cap_seconds: crate::database::logical_recordings::DEFAULT_PENDING_CAP_SECONDS,
+        })
+        .await;
+    actor
+        .handle_command(RecorderCommand::DriverConnected {
+            reconnect: false,
+            channel_id: ChannelId::new(2),
+            at_ms: switched_at,
+        })
+        .await;
+
+    assert!(!actor.recordings.has_active_ssrc(LEFT_BEHIND));
+    let duration_ms: Option<i64> =
+        sqlx::query_scalar("SELECT end_ts - start_ts FROM audio_files WHERE id = $1")
+            .bind(left_behind.audio_file_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(duration_ms, Some(5_000), "the file must end at the switch");
+    let (reason, from, to): (Option<String>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT pending_reason, pending_from_channel_id, pending_to_channel_id
+         FROM recording_sessions WHERE id = $1",
+    )
+    .bind(left_behind.recording_session_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (reason.as_deref(), from, to),
+        (Some("handoff"), Some(1), Some(2))
+    );
+
+    // The bot announces the same switch again once its join returns. By then
+    // people in the new channel may be recording, and those must stay open.
+    open_tracked_recording(&pool, &mut actor, GUILD, 46, IN_NEW_CHANNEL, root.path()).await;
+    actor
+        .handle_command(RecorderCommand::CompleteHandoff {
+            channel_id: ChannelId::new(2),
+            connected_at_ms: switched_at + 50,
+            has_afk_channel: false,
+            pending_cap_seconds: crate::database::logical_recordings::DEFAULT_PENDING_CAP_SECONDS,
+        })
+        .await;
+    assert!(actor.recordings.has_active_ssrc(IN_NEW_CHANNEL));
+}
+
 /// A recording whose row fails to finalize is retried, so it ends with its
 /// real length instead of staying live until a reaper closes it without one.
 #[sqlx::test(migrations = "../sakiot-db/migrations")]

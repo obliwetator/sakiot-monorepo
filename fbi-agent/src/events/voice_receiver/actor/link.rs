@@ -104,11 +104,33 @@ impl Link {
         };
     }
 
-    /// The driver connected (to `channel_id`, possibly a new one): any move is
-    /// complete and any reconnect window is closed.
-    pub(super) fn connected(&mut self) {
-        if *self != Self::Ended {
-            *self = Self::Connected;
+    /// The driver connected to `to_channel_id`, having last been in
+    /// `from_channel_id`: any move is complete and any reconnect window is
+    /// closed.
+    ///
+    /// Returns the departure from the old channel if no drop reported it.
+    /// Songbird sends no disconnect when the new connection replaces the old
+    /// one before Discord closes it.
+    pub(super) fn connected(
+        &mut self,
+        from_channel_id: ChannelId,
+        to_channel_id: ChannelId,
+    ) -> Option<Departure> {
+        match std::mem::replace(self, Self::Connected) {
+            Self::Ended => {
+                *self = Self::Ended;
+                None
+            }
+            Self::Reconnecting { .. } => None,
+            Self::Connected | Self::HandoffPlanned(_) => {
+                (from_channel_id != to_channel_id).then(|| {
+                    PlannedHandoff {
+                        from_channel_id,
+                        to_channel_id: Some(to_channel_id),
+                    }
+                    .departure()
+                })
+            }
         }
     }
 
@@ -264,7 +286,7 @@ mod tests {
     fn a_reconnect_before_the_deadline_closes_the_window() {
         let mut link = reconnecting(1_000, None);
         assert!(!link.reconnect_deadline_passed(1_000 + TIMEOUT - 1));
-        link.connected();
+        assert_eq!(link.connected(channel(1), channel(1)), None);
         assert_eq!(link, Link::Connected);
         assert!(!link.reconnect_deadline_passed(1_000 + TIMEOUT));
     }
@@ -318,8 +340,26 @@ mod tests {
         );
         assert_eq!(link, reconnecting(3_000, Some(move_to(2))));
 
-        link.connected();
+        assert_eq!(
+            link.connected(channel(1), channel(2)),
+            None,
+            "the drop already recorded the departure"
+        );
         assert_eq!(link, Link::Connected);
+    }
+
+    #[test]
+    fn a_move_nobody_saw_drop_departs_once_on_connect() {
+        // Planned by the bot, or dragged by someone else.
+        for mut link in [Link::HandoffPlanned(move_to(2)), Link::Connected] {
+            assert_eq!(
+                link.connected(channel(1), channel(2)),
+                Some(move_to(2).departure())
+            );
+            assert_eq!(link, Link::Connected);
+            // The bot announces the same move again when its join returns.
+            assert_eq!(link.connected(channel(2), channel(2)), None);
+        }
     }
 
     #[test]
@@ -374,7 +414,7 @@ mod tests {
             None
         );
         link.begin_handoff(move_to(2));
-        link.connected();
+        assert_eq!(link.connected(channel(1), channel(2)), None);
         link.torn_down();
         assert_eq!(link, Link::Ended);
     }
